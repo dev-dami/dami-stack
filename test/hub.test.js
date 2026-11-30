@@ -66,12 +66,39 @@ test('a client joins and receives the routing map', async () => {
   a.close();
 });
 
-test('Claude Code gets the short worker card, not the routing map', async () => {
-  const a = connect('claude-code');
+test('a Claude Code hub run gets the short worker card, not the routing map', async () => {
+  const a = connect('claude-code', tmp, { DAMI_RUN: 'r9' });
   const { result } = await a.ready;
   assert.doesNotMatch(result.instructions, /## Routes/);
   assert.match(result.instructions, /For an agent a lead started\./);
   a.close();
+});
+
+test('a Claude Code lead gets neither the worker card nor the map', async () => {
+  const a = connect('claude-code', tmp, { DAMI_RUN: '' });
+  const { result } = await a.ready;
+  assert.doesNotMatch(result.instructions, /worker card|Never ask a person/);
+  assert.doesNotMatch(result.instructions, /## Routes/);
+  assert.match(result.instructions, /dami hub/);
+  a.close();
+});
+
+test('claude write runs allow git and tests up front, and bypass prompts only isolated under autopilot', () => {
+  const { command } = require('../mcp/agents');
+  const saved = process.env.DAMI_AUTOPILOT;
+  try {
+    delete process.env.DAMI_AUTOPILOT;
+    const plain = command({ kind: 'claude', mode: 'write' }).args;
+    assert.ok(plain.includes('--allowedTools'));
+    assert.match(plain[plain.indexOf('--allowedTools') + 1], /Bash\(git commit:\*\)/);
+    assert.ok(!command({ kind: 'claude', mode: 'read' }).args.includes('--allowedTools'));
+    process.env.DAMI_AUTOPILOT = '1';
+    assert.ok(command({ kind: 'claude', mode: 'write', isolate: true }).args.includes('bypassPermissions'));
+    assert.ok(command({ kind: 'claude', mode: 'write', branch: 'dami/r3' }).args.includes('bypassPermissions'));
+    assert.ok(!command({ kind: 'claude', mode: 'write' }).args.includes('bypassPermissions'));
+  } finally {
+    if (saved === undefined) delete process.env.DAMI_AUTOPILOT; else process.env.DAMI_AUTOPILOT = saved;
+  }
 });
 
 test('the session hook prints the map and prefs, and nothing inside a hub run', () => {

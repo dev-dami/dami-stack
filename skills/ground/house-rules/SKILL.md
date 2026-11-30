@@ -36,7 +36,7 @@ Workers and scouts send questions up through `Open` and gate needs through `Need
 
 ## Work rules
 
-1. Act on reversible work without asking. Stop only for a gate, a missing necessary detail, or a choice that materially changes the outcome.
+1. Act on reversible work without asking. Stop only for a gate, a missing necessary detail, or a choice with no default that is costly to reverse, and never under autopilot.
 2. Capture what the user asked as a numbered `Asked` list, in their words, on first contact with multi-part work. It travels in every packet and `finish-line` closes against it.
 3. Copy explicit limits (no tests, no builds, planning only, someone else's area, timing, a named package manager) into `Limits`. Limits outrank every block's method.
 4. Stay in the phase asked for. Never substitute a plan, mock or placeholder for the deliverable.
@@ -59,6 +59,7 @@ Workers and scouts send questions up through `Open` and gate needs through `Need
 `~/.dami/prefs.md` holds the user's standing preferences, one line each. The session hook injects it on Claude Code; elsewhere, read it at session start if it exists. Only the user writes it: propose a line, and their saying yes is the OK to add it.
 
 - `ok: <gate> <scope>`: a standing OK, defined under Standing OK in `gates.md`.
+- `autopilot: on [scope]`: never ask, decide and report, defined under Autopilot in `gates.md`. `asks: never` is the same line.
 - `show: <command> <file>`: the delivery channel. When set, share pages, images and video only through it, give the URL it prints, and never publish host artifacts. A hook enforces this on Claude Code.
 - `taste: <note>`: look and style preferences for visual work.
 
@@ -70,7 +71,7 @@ Workers and scouts send questions up through `Open` and gate needs through `Need
 - `artifacts.md`: artifact shapes, packet, report, evidence labels, ref forms, bench layout. Read before writing or receiving any artifact.
 - `routes.md`: routes, the navigator, every block and command. Read when unsure what fits.
 - `routing-map.md`: the lead's always-on summary. The session hook injects it on Claude Code; the dami hub's MCP server sends it to other clients. Skip it if it is already in your context.
-- `worker.md`: the short card the MCP server sends Claude subagents and hub runs in place of the map: role limits, waits, output caps, the report. Read it when a lead started you.
+- `worker.md`: the short card the MCP server sends hub runs, and the plugin's role agents read, in place of the map: role limits, waits, output caps, the report. Read it when a lead started you.
 - `scripts/bench.js`: run `node <house-rules>/scripts/bench.js` to print the bench path and create the bench. `<house-rules>` is this skill's folder. Expand `~` yourself, because cmd.exe doesn't.
 
 ## Done when

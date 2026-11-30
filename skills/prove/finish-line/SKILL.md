@@ -43,7 +43,7 @@ For a run-proven review, follow the file `break-lens.md` in this skill.
    - If a read-only run kept you from a key check, mark the report `partial` and name the check, so the lead runs it before landing.
    - Otherwise say exactly what must change.
 
-Round 2 sends the checker only the ledger of old ids plus `git diff <last-checked-sha>`; it marks each id resolved or open and adds new ids for new findings only. A checker that timed out or sent no report has not approved, and if `git diff --shortstat` grew since the last round, cut it back before re-checking. After two rounds of changes the work goes to the user. Judgement calls go in the report and don't hold back an approval. Check another agent's work only. If the work is your own, the most this can record is `independent: self`.
+Round 2 sends the checker only the ledger of old ids plus `git diff <last-checked-sha>`; it marks each id resolved or open and adds new ids for new findings only. A checker that timed out or sent no report has not approved, and if `git diff --shortstat` grew since the last round, cut it back before re-checking. After two rounds of changes the lead decides the next step by the round rule in the skill `crew-lead`. Judgement calls go in the report and don't hold back an approval. Check another agent's work only. If the work is your own, the most this can record is `independent: self`.
 
 ## Done when
 

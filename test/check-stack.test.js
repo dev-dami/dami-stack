@@ -82,3 +82,25 @@ test('a prefixed skill name in a skill file still fails, while agent names pass'
   assert.match(r.stderr, /prefixed command or skill name: dami:finish-line/);
   assert.doesNotMatch(r.stderr, /dami:scout|dami:worker/);
 });
+
+test('gates.md without the Autopilot section, or Prefs without autopilot:, fails', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/ground/house-rules/gates.md', /^## Autopilot$/m, '## Self-driving');
+    rewrite(dir, 'skills/ground/house-rules/SKILL.md', /^- `autopilot:.*\n/m, '');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /gates\.md: lacks the ## Autopilot section/);
+  assert.match(r.stderr, /SKILL\.md: Prefs list lacks the `autopilot:` line/);
+});
+
+test('a round cap that hands the retry back to the user fails', () => {
+  const r = checkWith((dir) => fs.appendFileSync(path.join(dir, 'skills/prove/finish-line/SKILL.md'), '\nAfter two rounds, show the notes and leave the retry to them.\n'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /finish-line\/SKILL\.md: hands a round cap back to the user/);
+});
+
+test('a routing map that drops the never-ask rule fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/routing-map.md', /never call AskUserQuestion/, 'avoid questions'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /routing-map\.md: lost the rule naming "never call AskUserQuestion"/);
+});

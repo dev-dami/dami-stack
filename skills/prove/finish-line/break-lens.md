@@ -25,7 +25,7 @@ Look where grep can't: the library's source at the pinned version, wire formats,
 ## Loop
 
 - The user asked for a review: stop at the report.
-- Self-started, or under a standing OK: break, fix with fresh fixers, break again, until no verified finding is left or 2 rounds have run. Then go to the user.
+- Self-started, or under a standing OK: break, fix with fresh fixers, break again, until no verified finding is left or 2 rounds have run. Then decide by the round rule in the skill `crew-lead`: another round under autopilot's budget, or land the best passing state with findings under `Open`.
 
 In every round:
 

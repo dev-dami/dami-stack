@@ -14,7 +14,7 @@ For a long-running goal, follow the file `standing-goal.md` in this skill, and r
 ## Steps
 
 1. **Start.** Detect the level, read the chart, and say level and team once: `Level: hub, kinds claude, codex.`
-2. **Take one OK.** List every outward step the run may need: pushing the branch, a draft PR, the final PR, closing tracker cards. Check the user's prefs first: a standing OK already covers the steps it names. Ask once, for the rest of the list. Local work carries on while the answer waits, and outward steps hold until it comes. Ask again for any step off the list.
+2. **Take one OK.** List every outward step the run may need: pushing the branch, a draft PR, the final PR, closing tracker cards. Check the user's prefs first: a standing OK already covers the steps it names. Under autopilot, or when standing OKs cover the list, skip the ask and say `Decided: outward steps run under prefs autopilot`. Otherwise ask once, for the rest of the list. Local work carries on while the answer waits, and outward steps hold until it comes. Ask again for any step off the list.
 3. **Make the integration branch** locally and check it out in the tree the team starts from. If the chart is thin on code detail, send one scout first and file its findings in bench `notes/` for later packets.
 4. **Find the wave.** The wave is every card whose `needs` have landed and been committed. Put those cards on the board and no others (see The wave rule). Two cards that touch the same files land one after the other, so hold the second back, or expect a merge.
 5. **Dispatch each card** by type. `slice`, `try` and `chore` go to workers, `probe` to a scout. A `decide` card is yours, since only the lead interviews: use the skill `question-tree`. Each gets one packet from the skill `baton-pass`, with:
@@ -22,6 +22,7 @@ For a long-running goal, follow the file `standing-goal.md` in this skill, and r
    - the card's `Accept`, its agreed seam, its `touches`, and a budget set with the budget move: 30 minutes unless the card says more
    - `Use` naming the block that resolves its type, such as `failing-test-first`, plus `finish-line`
    - `model:` set from the Models table in the file `levels.md` in the skill `house-rules`, never inherited
+   - any outward step the user's OK covers, as a scoped grant in `Limits`: `Granted: push agent/x, open draft PR`
 
    Choose an agent kind only when it matters. Otherwise use any kind the see team move shows. A card with several plausible approaches, cheap to compare, goes through the route `race`.
 6. **Receive.** A worker ends with a report and its code. Every claim in the report is `[reported]`. Cross gates in `Needs OK` yourself. Send glossary candidates in `Learned` to the skill `shared-words`, and pin traps with the remember move.
@@ -50,7 +51,7 @@ Never advise abandoning a goal before one parallel round has run, and put any st
 - On a worker notification, take the handback as the result. Don't read its output file; update the board, write one status line, and make no other call unless a decision or a spawn is due. If other workers are due within minutes, batch.
 - One card per worker. At about 150k context, or at card end, a worker returns its report, and the next card starts a fresh worker from a packet, never a resumed one.
 - Commit the integration branch after every landing, and write a one-line bench state note before any long wait. If the folder isn't a git repo, `git init` before the run.
-- End every lead turn with the `status` shape from the file `artifacts.md` in the skill `house-rules`.
+- End a turn only when it needs the user or work landed. While workers run, wait with Monitor or the wake line instead of ending turns on status. A turn that does end with work running uses the `status` shape from the file `artifacts.md` in the skill `house-rules`.
 - When a long run lands or fails and the user may be away, send one push (PushNotification on Claude Code) under 200 characters.
 
 ## The wave rule
@@ -81,15 +82,19 @@ A refusal or a stopped run comes back to the lead with its reason.
 | What comes back | Do |
 |---|---|
 | Too many active agents | Wait for a result, then dispatch again. This isn't a failure |
-| A loop brake, pause or hold | Dispatch nothing. Report what has landed and what remains, and wait for the user |
+| A loop brake, pause or hold | Dispatch nothing until the window passes, then dispatch again. Only a hold the user set waits for the user |
 | Timed out or over budget | Its agent was stopped mid-turn. Split the card, or re-dispatch with more budget |
 | Checker timed out or sent nothing | Not an approval. Re-dispatch, or drop a rung of the check ladder |
-| Two rounds of changes spent | Show the user the notes and leave the retry to them |
+| Two rounds of changes spent | Follow The round rule below |
 | Ended with no report | Read its last reply, then steer it or re-dispatch with a sharper packet |
 | Failed | Fix the packet or reslice the card |
 | No other kind available | Take the next rung of the check ladder before landing |
 
 A lead with a lead above it sends gates up under `Needs OK`.
+
+## The round rule
+
+After two rounds of changes on a card or a review, the lead decides; it never asks whether to run another round. Pick one: reslice the card, swap the agent kind or stance, or land the best passing state with the remaining findings under `Open`. Report `Decided: X because Y`. Under autopilot, keep going up to the stated budget, 4 rounds or the time budget by default. Stop conditions are decided, not asked.
 
 ## Done when
 

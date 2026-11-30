@@ -32,11 +32,14 @@ function touch() {
   });
 }
 
-// Claude Code's session hook already gives the lead the routing map, so a Claude
-// client here is most likely a subagent or hub run: it gets the short worker card.
+// Claude Code's session hook already gives the lead the routing map. A hub run (DAMI_RUN
+// or DAMI_AGENT set) gets the short worker card; a Claude lead gets only the hub note, since
+// the worker card's "never ask a person" would bind the lead and Task subagents share its server.
 function instructions() {
-  const file = path.join(STACK, 'skills', 'ground', 'house-rules', me.kind === 'claude' ? 'worker.md' : 'routing-map.md');
-  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const worker = process.env.DAMI_RUN || process.env.DAMI_AGENT;
+  const name = worker ? 'worker.md' : me.kind === 'claude' ? '' : 'routing-map.md';
+  const file = name && path.join(STACK, 'skills', 'ground', 'house-rules', name);
+  const text = file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '# dami stack: hub\n\nRules and routes come from the session hook and the skill house-rules. A subagent follows its own agent card and packet.\n';
   return `${text}\nThe dami hub connects the agents working in this repo. Use team_ask to get another agent's work or opinion, and read skills with the skills tool if your client has no copy.`;
 }
 

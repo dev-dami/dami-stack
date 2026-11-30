@@ -95,7 +95,7 @@ A refusal or a blocked task comes back to the lead with its reason.
 | Too many subagents | Wait for a result, then dispatch again. This isn't a failure |
 | Thread paused or held | Dispatch nothing. Reviews wait too. Report what remains and wait for the user |
 | Over budget, blocked | Its agents were stopped mid-turn. Split the card, or re-dispatch with more budget. The clock runs through review, so allow for that. Only the user retries in place |
-| Review did not converge | Two rounds are spent. Show the user the notes and leave the retry to them |
+| Review did not converge | Two rounds are spent on that task. Decide by the round rule in the skill `crew-lead`: reslice into a new task, or land the best passing state with findings under `Open` |
 | Ended its turn without `task.done` | Read its last reply, then steer it or re-dispatch with a sharper packet |
 | Failed for good | Deck has already retried it. Fix the packet or reslice the card |
 | Was not reviewed | Only one kind is installed. Take the next rung of the check ladder before landing |

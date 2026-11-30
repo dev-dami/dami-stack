@@ -13,7 +13,7 @@ const PR = 'https://github.com/o/r/pull/3';
 // Runs in an empty temp dir with an empty hub, so no real team state leaks in.
 function check(input, extra = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-stop-'));
-  const env = { ...process.env, HOME: tmp, USERPROFILE: tmp, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_RUN: '', DAMI_STOP_CHECK: '', ...extra };
+  const env = { ...process.env, HOME: tmp, USERPROFILE: tmp, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_RUN: '', DAMI_STOP_CHECK: '', DAMI_AUTOPILOT: '', ...extra };
   const body = typeof input === 'string' ? input : JSON.stringify({ cwd: tmp, ...input });
   const r = spawnSync(process.execPath, [HOOK], { cwd: tmp, env, input: body, encoding: 'utf8' });
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -53,6 +53,52 @@ test('a GitHub link behind markdown text is blocked with the raw URL', () => {
 
 test('the same link also shown bare passes', () => {
   assert.strictEqual(check({ last_assistant_message: `Opened [PR #3](${PR})\n\n## Links\n${PR}` }), '');
+});
+
+test('a subagent stop passes, even with work running', () => {
+  assert.strictEqual(check({ agent_id: 'a1', background_tasks: [{ id: 'b1' }], last_assistant_message: 'All set.' }), '');
+  assert.strictEqual(check({ agent_type: 'worker', background_tasks: [{ id: 'b1' }], last_assistant_message: 'All set.' }), '');
+});
+
+test('a sidechain transcript passes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-side-'));
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'All set.' }] } })}\n`);
+  assert.strictEqual(check({ transcript_path: file, background_tasks: [{ id: 'b1' }] }), '');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the one-line Done: no passes', () => {
+  assert.strictEqual(check({ background_tasks: [{ id: 'b1' }], last_assistant_message: 'C landed.\nDone: no — 2 workers, back when they land' }), '');
+});
+
+test('DAMI_AUTOPILOT=1 skips the Done rule but keeps the link rule', () => {
+  assert.strictEqual(check({ background_tasks: [{ id: 'b1' }], last_assistant_message: 'All set.' }, { DAMI_AUTOPILOT: '1' }), '');
+  assert.ok(check({ last_assistant_message: `Opened [PR #3](${PR})` }, { DAMI_AUTOPILOT: '1' }).includes(PR));
+});
+
+// A bench board's claims count as running work only while the board is fresh.
+function boardCheck(ageMs) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-board-'));
+  const git = (args) => spawnSync('git', args, { cwd: tmp, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  git(['init', '-q']);
+  git(['commit', '-q', '--allow-empty', '-m', 'root']);
+  const id = git(['rev-list', '--max-parents=0', 'HEAD']).stdout.trim().slice(0, 7);
+  const bench = path.join(tmp, '.dami', 'bench', id);
+  fs.mkdirSync(bench, { recursive: true });
+  const board = path.join(bench, 'board.md');
+  fs.writeFileSync(board, '- c1 slice [claimed codex-1]\n');
+  const when = new Date(Date.now() - ageMs);
+  fs.utimesSync(board, when, when);
+  const env = { ...process.env, HOME: tmp, USERPROFILE: tmp, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_RUN: '', DAMI_STOP_CHECK: '', DAMI_AUTOPILOT: '' };
+  const r = spawnSync(process.execPath, [HOOK], { cwd: tmp, env, input: JSON.stringify({ cwd: tmp, last_assistant_message: 'All set.' }), encoding: 'utf8' });
+  fs.rmSync(tmp, { recursive: true, force: true });
+  return r.stdout;
+}
+
+test('a fresh claimed board counts as running, a 3-hour-old one does not', () => {
+  assert.ok(boardCheck(60000).includes('Done:'));
+  assert.strictEqual(boardCheck(3 * 3600000), '');
 });
 
 test('empty stdin passes', () => {

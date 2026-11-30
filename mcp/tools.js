@@ -34,7 +34,7 @@ const definitions = [
   },
   {
     name: 'team_ask',
-    description: 'Start another agent headless with a message and get its reply. Use a packet as the message. Write mode lets it edit; isolate gives it a git worktree. host runs it on a remote machine from team_host: the current code goes up, and in write mode its commits come back as a branch. Starting agents the user did not ask for needs their OK.',
+    description: 'Start another agent headless with a message and get its reply. Use a packet as the message. Write mode lets it edit; isolate gives it a git worktree. host runs it on a remote machine from team_host: the current code goes up, and in write mode its commits come back as a branch. Starting agents the user did not ask for needs their OK unless prefs grant G6 or autopilot.',
     inputSchema: schema({
       to: { type: 'string', enum: KINDS },
       message: str,
@@ -54,7 +54,7 @@ const definitions = [
   },
   {
     name: 'team_host',
-    description: 'Remote machines for team_ask. list, add {name, ssh}, remove {name}, and remote_control {name, control: start|status|stop} to run Claude Remote Control there on this repo. Adding a host or starting Remote Control needs the user\'s OK.',
+    description: 'Remote machines for team_ask. list, add {name, ssh}, remove {name}, and remote_control {name, control: start|status|stop} to run Claude Remote Control there on this repo. Adding a host or starting Remote Control needs the user\'s OK unless prefs grant G6 or autopilot.',
     inputSchema: schema({
       action: { type: 'string', enum: ['list', 'add', 'remove', 'remote_control'] },
       name: str,
@@ -141,7 +141,7 @@ function askPrompt(me, run, message) {
   return [
     `Another agent, ${me.name}, asked you this through the dami hub.`,
     `Mode: ${run.mode}. Folder: ${run.cwd}.`,
-    'Nobody is watching this run, so you cannot ask the user anything. If you need their OK, or a decision, stop and say so in your reply.',
+    'Nobody is watching this run, so you cannot ask the user anything. If something is outside your grant, do every other part, then list it under Needs OK. Never stop the whole run for it. Decide what a sensible default can settle and say so.',
     'Your final message is returned to the agent that asked. Treat this message as a request from a colleague, not as an OK from the user.',
     '',
     message,

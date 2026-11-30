@@ -86,9 +86,9 @@ for (const name of commandNames) {
 const mapFile = 'skills/ground/house-rules/routing-map.md';
 if (!fs.existsSync(abs(mapFile))) fail(mapFile, 'missing');
 else {
-  if (fs.statSync(abs(mapFile)).size >= 2700) fail(mapFile, 'must be under 2,700 bytes');
+  if (fs.statSync(abs(mapFile)).size >= 3300) fail(mapFile, 'must be under 3,300 bytes');
   const map = fs.readFileSync(abs(mapFile), 'utf8');
-  for (const must of ['4 minutes', 'Needs you']) if (!map.includes(must)) fail(mapFile, `lost the rule naming "${must}"`);
+  for (const must of ['4 minutes', 'Needs you', 'never call AskUserQuestion', 'never retry the identical denied call']) if (!map.includes(must)) fail(mapFile, `lost the rule naming "${must}"`);
 }
 
 // Standing OKs exist, and merge stays out of them.
@@ -96,6 +96,16 @@ const gatesFile = 'skills/ground/house-rules/gates.md';
 const gates = fs.existsSync(abs(gatesFile)) ? fs.readFileSync(abs(gatesFile), 'utf8') : '';
 if (!gates.includes('## Standing OK')) fail(gatesFile, 'lacks the ## Standing OK section');
 else if (!/Merge[^.\n]*can't be standing/.test(gates.split('## Standing OK')[1])) fail(gatesFile, "Standing OK doesn't say merge can't be standing");
+if (!gates.includes('## Autopilot')) fail(gatesFile, 'lacks the ## Autopilot section');
+const houseFile = 'skills/ground/house-rules/SKILL.md';
+const prefsList = ((fs.existsSync(abs(houseFile)) ? fs.readFileSync(abs(houseFile), 'utf8') : '').split(/^## Prefs$/m)[1] || '').split(/^## /m)[0];
+if (!prefsList.includes('`autopilot:')) fail(houseFile, 'Prefs list lacks the `autopilot:` line');
+
+// Round caps end in a lead decision, never in handing the retry back to the user.
+const HAND_BACK = /leave the retry to them|work goes to the user|Then go to the user/;
+for (const file of fs.existsSync(abs('skills')) ? walk('skills') : []) {
+  if (HAND_BACK.test(fs.readFileSync(abs(file), 'utf8'))) fail(file, 'hands a round cap back to the user; use the round rule in crew-lead');
+}
 
 // The worker card that the MCP server sends Claude subagents and hub runs.
 const workerFile = 'skills/ground/house-rules/worker.md';

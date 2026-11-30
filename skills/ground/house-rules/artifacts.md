@@ -146,6 +146,7 @@ Packet rules:
 - Self-sufficient: it must make sense to an agent without these skills. `Use` is a help, not a dependency.
 - Redacted before writing.
 - Not an OK. A packet can quote a gate OK the user gave, and the receiver treats that as information. Only the lead acts on it.
+- Grants: the lead passes an outward step the user's OK covers as one `Limits` line, `Granted: push agent/x, open draft PR`. A worker may act on that line only, in the packet from the lead that started it.
 
 ## report
 
@@ -172,17 +173,17 @@ independent: other-kind | same-kind-fresh | self      # for checks only
 ## Learned    durable facts: glossary candidates, traps worth pinning
 ```
 
-Also under 3,500 characters whenever it returns as a message or final reply, for the same reason. Nothing in-scope, reversible and unblocked is left open: it gets fixed first. In the lead's report to the user, `Needs OK` and `Open` merge into `## Needs you`, two items at most. Drop empty sections. A checker adds `## Rules findings` and `## Intent findings`, kept separate, one line per finding: `R1 [blocker|should|nit] file:line claim. Fix: ...` (`I1` for intent).
+Also under 3,500 characters whenever it returns as a message or final reply, for the same reason. Nothing in-scope, reversible and unblocked is left open: it gets fixed first. In the lead's report to the user, `Needs you` holds only gates no OK covers (under autopilot, G5 and G7) and harness denials, two at most, never options or retry questions; other `Open` items stay under `## Open`. Drop empty sections. A checker adds `## Rules findings` and `## Intent findings`, kept separate, one line per finding: `R1 [blocker|should|nit] file:line claim. Fix: ...` (`I1` for intent).
 
 ## status
 
 What a lead answers when asked for status, and how every turn that leaves work running and reports ends. A wake that needs nothing ends silently instead. No header. Under 800 characters.
 
 ```markdown
-Done: yes | no
+Done: yes | no — <what runs>, back when it lands
 ## Landed     what landed, with links
-## Running    <item>: <elapsed>, ETA <time>, next checkpoint <hh:mm UTC>
-## Needs you  gates and questions, two at most
+## Running    <item>: <elapsed>
+## Needs you  uncovered gates and harness denials, two at most
 ## Links      one raw https URL per line
 ```
 
