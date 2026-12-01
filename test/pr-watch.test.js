@@ -138,7 +138,7 @@ test('merged exits 0, and a behind branch exits 1', () => {
 
 test('a review bot that acted on an earlier head holds ready with bot-pending until it reviews this head', () => {
   const env = setup({ view: view({ reviews: [{ id: 'R1', author: { login: 'chatgpt-codex-connector[bot]' }, state: 'COMMENTED', commit: { oid: 'old0000' } }] }) });
-  const r = watch(env, ['7', '--max-seconds', '1', '--interval', '1']);
+  const r = watch(env, ['7', '--bot-wait', '900', '--max-seconds', '1', '--interval', '1']);
   assert.strictEqual(r.status, 3, r.stdout + r.stderr);
   assert.match(r.stdout, /^bot-pending chatgpt-codex-connector\[bot\]$/m);
   assert.doesNotMatch(r.stdout, /^ready$/m);
@@ -147,7 +147,7 @@ test('a review bot that acted on an earlier head holds ready with bot-pending un
   fs.writeFileSync(env.file, JSON.stringify({
     view: view({ reviews: [{ id: 'R2', author: { login: 'chatgpt-codex-connector[bot]' }, state: 'COMMENTED', commit: { oid: HEAD } }] }),
   }));
-  const after = watch(env, ['7']);
+  const after = watch(env, ['7', '--bot-wait', '900']);
   assert.strictEqual(after.status, 0, after.stdout + after.stderr);
   assert.deepStrictEqual(after.stdout.trim().split('\n'), ['bot-review chatgpt-codex-connector[bot]', 'ready']);
 });
@@ -155,13 +155,13 @@ test('a review bot that acted on an earlier head holds ready with bot-pending un
 test('a Codex comment is a bot-comment, and an in-progress one keeps the hold', () => {
   const now = () => new Date(Date.now() + 5000).toISOString();
   const busy = setup({ view: view({ comments: [{ id: 'C1', author: { login: 'chatgpt-codex-connector[bot]' }, body: 'Codex review in progress', createdAt: now(), url: `${URL}#c1` }] }) });
-  const r = watch(busy, ['7', '--max-seconds', '1', '--interval', '1']);
+  const r = watch(busy, ['7', '--bot-wait', '900', '--max-seconds', '1', '--interval', '1']);
   assert.strictEqual(r.status, 3, r.stdout + r.stderr);
   assert.match(r.stdout, /^bot-comment chatgpt-codex-connector\[bot\] https:\/\/github\.com\/acme\/widgets\/pull\/7#c1$/m);
   assert.match(r.stdout, /^bot-pending /m);
 
   const done = setup({ view: view({ comments: [{ id: 'C2', author: { login: 'chatgpt-codex-connector[bot]' }, body: 'Codex Review: no major issues.', createdAt: now(), url: `${URL}#c2` }] }) });
-  const d = watch(done, ['7']);
+  const d = watch(done, ['7', '--bot-wait', '900']);
   assert.strictEqual(d.status, 0, d.stdout + d.stderr);
   assert.match(d.stdout, /^bot-comment chatgpt-codex-connector\[bot\] /m);
   assert.match(d.stdout, /^ready$/m);
@@ -172,4 +172,12 @@ test('a bot that never reviews this head times out: bot-timeout, then ready', ()
   const r = watch(env, ['7', '--bot-wait', '1', '--max-seconds', '5', '--interval', '1']);
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.deepStrictEqual(r.stdout.trim().split('\n'), ['checks-done pass', 'bot-pending coderabbitai[bot]', 'bot-timeout coderabbitai[bot]', 'ready']);
+});
+
+test('by default pr-watch never waits for a review bot', () => {
+  const env = setup({ view: view({ reviews: [{ id: 'R1', author: { login: 'coderabbitai[bot]' }, state: 'COMMENTED', commit: { oid: 'old0000' } }] }) });
+  const r = watch(env, ['7', '--max-seconds', '5', '--interval', '1']);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /bot-pending/);
+  assert.match(r.stdout, /^ready$/m);
 });

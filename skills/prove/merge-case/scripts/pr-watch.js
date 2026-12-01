@@ -11,7 +11,7 @@
 // there, so one Bash call stays inside the wait rule; 0 means unbounded, for a
 // monitor or background run. State in ~/.dami/pr-watch/ means a restart repeats nothing.
 // Once a review bot has acted on the PR, ready also waits for one on the current head,
-// printing `bot-pending`, for up to --bot-wait seconds (default 900); then `bot-timeout`.
+// printing `bot-pending`, for up to --bot-wait seconds (default 0: off; never stall on bots unless asked); then `bot-timeout`.
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -39,7 +39,7 @@ function die(message, code = 2) {
 }
 
 function parseArgs(argv) {
-  const opts = { pr: null, repo: null, until: 'ready', maxSeconds: CAP, interval: 30, botWait: 900 };
+  const opts = { pr: null, repo: null, until: 'ready', maxSeconds: CAP, interval: 30, botWait: 0 };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => {
@@ -130,7 +130,7 @@ function checkState(rollup) {
 }
 
 // Turns one snapshot into events, each with a stable id for de-duplication.
-function events(pr, threadList, state, partial = false, botWait = 900) {
+function events(pr, threadList, state, partial = false, botWait = 0) {
   const out = [];
   const add = (id, line) => out.push({ id, line, kind: line.split(' ')[0] });
   const head = pr.headRefOid;
