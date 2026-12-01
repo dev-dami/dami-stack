@@ -173,3 +173,29 @@ test('levels without Tool reach, or crew-lead without Tools needed, fails', () =
   assert.match(r.stderr, /levels\.md: lacks the ## Tool reach section/);
   assert.match(r.stderr, /crew-lead\/SKILL\.md: lost the `Tools needed:` packet line/);
 });
+
+test('a worker card that drops the Edit-tool rule fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', /Edit tool/, 'sed'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the multi-line edit rule naming "Edit tool"/);
+});
+
+test('a packet shape or baton-pass that drops the Env section fails', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/ground/house-rules/artifacts.md', /^## Env .*$/m, '');
+    rewrite(dir, 'skills/crew/baton-pass/SKILL.md', /`Env`/g, 'the environment');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /artifacts\.md: the packet shape lost its ## Env section/);
+  assert.match(r.stderr, /baton-pass\/SKILL\.md: lost the step that fills `Env`/);
+});
+
+test('PR and issue edit steps that drop the REST fallback fail', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/prove/merge-case/follow-through.md', /gh api -X PATCH/, 'gh api');
+    rewrite(dir, 'skills/settle/intake-desk/item-flow.md', /Projects \(classic\)/, 'Projects');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /follow-through\.md: lost the `gh api -X PATCH` fallback for "Projects \(classic\)"/);
+  assert.match(r.stderr, /item-flow\.md: lost the `gh api -X PATCH` fallback for "Projects \(classic\)"/);
+});

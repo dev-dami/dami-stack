@@ -130,6 +130,7 @@ effort: <level>         # optional
 ## Bootstrap  what a clean worktree needs before checks run (install deps, build, browser install, chmod +x): one plain command per line, or `none`
 ## Baseline  checks already failing on base: command and first error line. Don't fix or re-diagnose them
 ## Conventions  repo style, minimal diff, no limits or options the card didn't ask for
+## Env       host and toolchain facts the worker can't cheaply probe, by reference: grep flavour (ugrep is not rg), missing tools (cargo, playwright, venv), toolchain version with a known-good build file or syntax sheet, service etiquette (User-Agent, throttle, 429 backoff, check the downloaded file type), known CLI breakages. Probe or snippet tasks add `trial cap: N compiles`; past it, report [untested] and stop. Or `none`
 ## State     done so far, each line labelled
 ## Settled   decisions not to reopen, with refs
 ## Open      unresolved items, with what each blocks

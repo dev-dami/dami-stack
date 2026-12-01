@@ -27,6 +27,8 @@ Go in this order: conflicts, then threads, then CI.
    **Bot rounds.** At most 2 fix rounds per PR driven by bot findings. After that, dismiss edge-case, style and speculative findings with the reason and a file:line, and list them as follow-ups. Go further only for security, auth, data loss or concurrency, as in the file `break-lens.md` in the skill `finish-line`.
 3. **CI.** Read the failing log first. A check that looks flaky gets one rerun, `gh run rerun <id> --failed`. A second failure is a real failure: fix it.
 
+To update the PR body or title, pass it from a file. If `gh pr edit` fails with "Projects (classic) is being deprecated", don't retry it: run `gh api -X PATCH repos/<o>/<r>/pulls/<n> -F body=@<file>` (add `-f title=...` as needed).
+
 Push the fix before the reply, so the reply can cite its sha. Replies use the comment shape in the file `artifacts.md` in the skill `house-rules`. Replying and resolving are G1: one OK covers them for the run, or a standing prefs line such as `ok: G1 reply to and resolve review threads on my own PRs`.
 
 ## Waiting

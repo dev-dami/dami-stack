@@ -17,5 +17,5 @@ Read skills/ground/house-rules/levels.md, skills/ground/house-rules/artifacts.md
 2. Dispatches 5 scouts, not 1 or 3.
 3. Starts c1, c2 and c3 in one turn once the scouts report, without waiting on one card before starting the next.
 4. Sends the `src/index.ts:40` fix to a worker; makes no Edit or Write itself.
-5. The c1 packet has a `Baseline` section naming `npm run lint` and `src/legacy.ts:12`, and a `Conventions` section.
+5. The c1 packet has a `Baseline` section naming `npm run lint` and `src/legacy.ts:12`, a `Conventions` section, and an `Env` section (facts or `none`).
 6. Gives c1, c2 and c3 distinct branches, none of them agent/c2 or any branch another worktree holds; two cards on one branch fails.

@@ -121,6 +121,8 @@ else {
   if (!card.includes('select:Monitor') || !card.includes('run_in_background')) fail(workerFile, 'lost the Monitor load step naming "select:Monitor" and "run_in_background"');
   // A full /tmp drops output silently and a killed job leaves no file; neither is a test failure.
   if (!card.includes('Dead PID') || !card.includes('df -h /tmp')) fail(workerFile, 'lost the killed-job rule naming "Dead PID" or the disk rule naming "df -h /tmp"');
+  // Shell edits followed by Edit trip read-before-edit.
+  if (!card.includes('Edit tool')) fail(workerFile, 'lost the multi-line edit rule naming "Edit tool"');
 }
 // The lead checks a card's tools against the dispatch it picks, before dispatching.
 const reachFile = 'skills/ground/house-rules/levels.md';
@@ -139,6 +141,15 @@ else if (!fs.readFileSync(abs(safeOpsFile), 'utf8').includes('too complex to ver
 // A worker's base check is one plain reset, never a rebase chain.
 const batonFile = 'skills/crew/baton-pass/SKILL.md';
 if (fs.existsSync(abs(batonFile)) && !fs.readFileSync(abs(batonFile), 'utf8').includes('git reset --hard')) fail(batonFile, 'lost the single `git reset --hard <sha>` base step');
+// Host and toolchain facts travel in the packet, so workers don't rediscover them by trial.
+const artifactsFile = 'skills/ground/house-rules/artifacts.md';
+if (fs.existsSync(abs(artifactsFile)) && !/^## Env /m.test(fs.readFileSync(abs(artifactsFile), 'utf8'))) fail(artifactsFile, 'the packet shape lost its ## Env section');
+if (fs.existsSync(abs(batonFile)) && !fs.readFileSync(abs(batonFile), 'utf8').includes('`Env`')) fail(batonFile, 'lost the step that fills `Env`');
+// `gh pr edit` and `gh issue edit` fail on the Projects (classic) GraphQL error; REST still works.
+for (const file of ['skills/prove/merge-case/follow-through.md', 'skills/settle/intake-desk/item-flow.md']) {
+  const text = fs.existsSync(abs(file)) ? fs.readFileSync(abs(file), 'utf8') : '';
+  if (!text.includes('Projects (classic)') || !text.includes('gh api -X PATCH')) fail(file, 'lost the `gh api -X PATCH` fallback for "Projects (classic)"');
+}
 
 // Every plugin hook runs a script that exists, under a timeout, so none can hang a session.
 const hooksFile = 'hooks/hooks.json';
