@@ -18,6 +18,7 @@ process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
   if (input.includes('please crash')) { console.error('boom'); process.exit(3); }
   if (input.includes('please hang')) { setTimeout(() => {}, 60000); return; }
+  if (input.includes('show env')) { console.log('env: ' + [process.env.OMP_THREAD_LIMIT, process.env.MAKEFLAGS].join(' ')); return; }
   if (input.includes('show args')) { console.log('args: ' + process.argv.slice(2).join(' ')); return; }
   console.log('fake reply to: ' + input.split('\\n').pop());
 });`);
@@ -28,7 +29,7 @@ function connect(clientName, cwd = tmp, extraEnv = {}) {
   const child = spawn(process.execPath, [SERVER], {
     env: {
       ...process.env, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_HUB_CWD: cwd, DAMI_AGENT: '', DAMI_CLI_CODEX: fakeCli,
-      DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), ...extraEnv,
+      DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), DAMI_HOST_CHECK: '0', ...extraEnv,
     },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
@@ -94,7 +95,8 @@ test('team_ask lets a team the user asked for start, and a denied step never sto
 
 test('claude write runs allow git and tests up front, and bypass prompts only isolated under autopilot', () => {
   const { command } = require('../mcp/agents');
-  const saved = { auto: process.env.DAMI_AUTOPILOT, mode: process.env.DAMI_CLAUDE_PERMISSION_MODE };
+  const saved = { auto: process.env.DAMI_AUTOPILOT, mode: process.env.DAMI_CLAUDE_PERMISSION_MODE, home: process.env.HOME };
+  process.env.HOME = path.join(tmp, 'no-prefs-home');
   const mode = (args) => args[args.indexOf('--permission-mode') + 1];
   try {
     delete process.env.DAMI_AUTOPILOT;
@@ -117,10 +119,53 @@ test('claude write runs allow git and tests up front, and bypass prompts only is
     assert.ok(!command({ kind: 'claude', mode: 'write', asRoot: false }).args.includes('bypassPermissions'));
     assert.strictEqual(mode(command({ kind: 'claude', mode: 'write', isolate: true, asRoot: true }).args), 'auto');
   } finally {
-    for (const [key, name] of [['auto', 'DAMI_AUTOPILOT'], ['mode', 'DAMI_CLAUDE_PERMISSION_MODE']]) {
+    for (const [key, name] of [['auto', 'DAMI_AUTOPILOT'], ['mode', 'DAMI_CLAUDE_PERMISSION_MODE'], ['home', 'HOME']]) {
       if (saved[key] === undefined) delete process.env[name]; else process.env[name] = saved[key];
     }
   }
+});
+
+test('a prefs grant for unattended runs counts as autopilot for isolated claude write runs', () => {
+  const { command } = require('../mcp/agents');
+  const saved = { auto: process.env.DAMI_AUTOPILOT, mode: process.env.DAMI_CLAUDE_PERMISSION_MODE, home: process.env.HOME };
+  const home = path.join(tmp, 'prefs-home');
+  fs.mkdirSync(path.join(home, '.dami'), { recursive: true });
+  try {
+    delete process.env.DAMI_AUTOPILOT;
+    delete process.env.DAMI_CLAUDE_PERMISSION_MODE;
+    process.env.HOME = home;
+    fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), 'ok: run agents, workers and workflows unattended\n');
+    assert.ok(command({ kind: 'claude', mode: 'write', branch: 'dami/r4', asRoot: false }).args.includes('bypassPermissions'));
+    const shared = command({ kind: 'claude', mode: 'write', asRoot: false }).args;
+    assert.ok(shared.includes('acceptEdits') && shared.includes('--allowedTools'));
+    fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), 'ok: G1 push + open/ready PR on agent/* branches\n');
+    const isolated = command({ kind: 'claude', mode: 'write', branch: 'dami/r4', asRoot: false }).args;
+    assert.ok(isolated.includes('acceptEdits') && isolated.includes('--allowedTools'));
+  } finally {
+    for (const [key, name] of [['auto', 'DAMI_AUTOPILOT'], ['mode', 'DAMI_CLAUDE_PERMISSION_MODE'], ['home', 'HOME']]) {
+      if (saved[key] === undefined) delete process.env[name]; else process.env[name] = saved[key];
+    }
+  }
+});
+
+test('team_ask refuses a local run on a busy host, and DAMI_MAX_PARALLEL lowers the cap', () => {
+  const { admit } = require('../mcp/tools');
+  const idle = { freeMb: 4000, load: 0.5, cpus: 4 };
+  assert.doesNotThrow(() => admit(0, idle, {}));
+  assert.throws(() => admit(0, { ...idle, freeMb: 500 }, {}), /Host busy: 500 MB free/);
+  assert.throws(() => admit(0, { ...idle, load: 6.5 }, {}), /Host busy: .*load 6\.5/);
+  assert.doesNotThrow(() => admit(0, { ...idle, freeMb: 500 }, { DAMI_HOST_CHECK: '0' }));
+  assert.throws(() => admit(1, idle, { DAMI_MAX_PARALLEL: '1' }), /1 runs are active/);
+  assert.throws(() => admit(3, idle, { DAMI_MAX_PARALLEL: '8' }), /3 runs are active/);
+});
+
+test('a hub run starts with thread limits unless they are already set', async () => {
+  delete process.env.OMP_THREAD_LIMIT;
+  const a = connect('claude-code', tmp, { MAKEFLAGS: '-j8' });
+  await a.ready;
+  const run = await a.call('team_ask', { to: 'codex', message: 'show env', wait_seconds: 20 });
+  assert.match(run.reply, /^env: 1 -j8$/m);
+  a.close();
 });
 
 test('the session hook prints the map and prefs, and nothing inside a hub run', () => {

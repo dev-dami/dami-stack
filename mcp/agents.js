@@ -1,6 +1,7 @@
 // How to start each agent CLI headless, with the prompt on stdin so that no shell
 // ever interprets message text.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const KINDS = ['claude', 'codex', 'opencode'];
@@ -31,20 +32,29 @@ function modelArgs(run) {
 // commands a worker needs, and the stack's recommended allowlist (docs/permissions.json),
 // are allowed up front. As root Claude Code refuses bypassPermissions [reported], so a root
 // host, or a local run as root, uses auto mode. run.permissionMode or
-// DAMI_CLAUDE_PERMISSION_MODE overrides. Under DAMI_AUTOPILOT=1 an isolated non-root run
-// (its own worktree branch, or a remote host) skips prompts entirely.
+// DAMI_CLAUDE_PERMISSION_MODE overrides. Under autopilot an isolated non-root run (its own
+// worktree branch, or a remote host) skips prompts entirely. Autopilot is DAMI_AUTOPILOT=1,
+// or a standing grant in ~/.dami/prefs.md: `autopilot: on`, `asks: never`, or an `ok:` line
+// that grants unattended runs.
 const RECOMMENDED = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'docs', 'permissions.json'), 'utf8')).allow; } catch { return []; }
 })();
 const CLAUDE_WRITE_TOOLS = [...new Set([...['git add', 'git commit', 'git checkout', 'git switch', 'git merge', 'git rebase', 'git status', 'git diff', 'git log', 'node', 'npm test', 'npm run', 'npx', 'pnpm', 'yarn', 'bun', 'cargo', 'go test', 'pytest']
   .map((cmd) => `Bash(${cmd}:*)`), ...RECOMMENDED])].join(',');
+function autopilot() {
+  if (process.env.DAMI_AUTOPILOT === '1') return true;
+  try {
+    return /^(autopilot:\s*on|asks:\s*never|ok:.*\bunattended\b)/im.test(fs.readFileSync(path.join(os.homedir(), '.dami', 'prefs.md'), 'utf8'));
+  } catch { return false; }
+}
+
 const PERMISSION_MODE = /^(acceptEdits|auto|bypassPermissions|default|plan|dontAsk)$/;
 
 function claudeWriteArgs(run) {
   const asRoot = typeof run.asRoot === 'boolean' ? run.asRoot : !run.host && Boolean(process.getuid && process.getuid() === 0);
   const chosen = [run.permissionMode, process.env.DAMI_CLAUDE_PERMISSION_MODE].find((m) => m && PERMISSION_MODE.test(m));
   let mode = chosen || (asRoot ? 'auto' : 'acceptEdits');
-  if (!chosen && !asRoot && process.env.DAMI_AUTOPILOT === '1' && (run.isolate || run.branch)) mode = 'bypassPermissions';
+  if (!chosen && !asRoot && autopilot() && (run.isolate || run.branch)) mode = 'bypassPermissions';
   if (mode === 'bypassPermissions') return ['--permission-mode', mode];
   return ['--permission-mode', mode, '--allowedTools', CLAUDE_WRITE_TOOLS];
 }
@@ -63,4 +73,9 @@ function command(run, outFile) {
   return { args: ['run', ...(write ? ['--auto'] : []), ...modelArgs(run)] };
 }
 
-module.exports = { KINDS, command, which };
+// Parallel runs share this machine's cores, so OCR, OpenMP and make start single- or
+// two-threaded unless the caller already chose.
+const THREAD_LIMITS = { OMP_THREAD_LIMIT: '1', OMP_NUM_THREADS: '1', MAKEFLAGS: '-j2' };
+const threadLimits = (env) => ({ ...THREAD_LIMITS, ...env });
+
+module.exports = { KINDS, command, threadLimits, which };

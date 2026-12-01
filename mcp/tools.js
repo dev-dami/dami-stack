@@ -1,6 +1,7 @@
 // The hub's tools. Descriptions stay short because every client keeps them in context.
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { KINDS, which } = require('./agents');
 const hosts = require('./hosts');
@@ -12,6 +13,7 @@ const MAX_RUNS_PER_WINDOW = 24;
 const RUN_WINDOW_MS = 10 * 60000;
 const ACTIVE_AGENT_MS = 10 * 60000;
 const MAX_NOTE = 2000;
+const MIN_FREE_MB = 1024;
 
 const str = { type: 'string' };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -183,6 +185,18 @@ function teamHost({ cwd }, args) {
   return hosts.remoteControl(host, { action: control, repo, sha, name: `${path.basename(path.resolve(cwd))} on ${host.name}` });
 }
 
+// A local run refuses to start on a host already short of memory or CPU, so parallel
+// workers don't push it into OOM kills. DAMI_MAX_PARALLEL lowers the active-run cap;
+// DAMI_HOST_CHECK=0 turns the load check off.
+function admit(active, probe = { freeMb: os.freemem() / 1048576, load: os.loadavg()[0], cpus: os.cpus().length || 1 }, env = process.env) {
+  const cap = Math.min(MAX_ACTIVE_RUNS, Number(env.DAMI_MAX_PARALLEL) > 0 ? Math.floor(Number(env.DAMI_MAX_PARALLEL)) : MAX_ACTIVE_RUNS);
+  if (active >= cap) throw new Error(`${cap} runs are active. Wait for one with team_run.`);
+  if (env.DAMI_HOST_CHECK === '0') return;
+  if (probe.freeMb < MIN_FREE_MB || probe.load > probe.cpus * 1.5) {
+    throw new Error(`Host busy: ${Math.round(probe.freeMb)} MB free, load ${probe.load.toFixed(1)}. Wait with team_run.`);
+  }
+}
+
 function ask({ dir, me, cwd }, args) {
   const mode = args.mode || 'read';
   if (!KINDS.includes(args.to)) throw new Error(`to must be one of ${KINDS.join(', ')}.`);
@@ -195,9 +209,9 @@ function ask({ dir, me, cwd }, args) {
 
   const id = withState(dir, (state) => {
     const runs = Object.values(state.runs);
-    if (runs.filter((r) => r.status === 'running').length >= MAX_ACTIVE_RUNS) {
-      throw new Error(`${MAX_ACTIVE_RUNS} runs are active. Wait for one with team_run.`);
-    }
+    const active = runs.filter((r) => r.status === 'running').length;
+    if (host) admit(active, { freeMb: Infinity, load: 0, cpus: 1 });
+    else admit(active);
     if (runs.filter((r) => Date.now() - r.started < RUN_WINDOW_MS).length >= MAX_RUNS_PER_WINDOW) {
       throw new Error(`Paused: ${MAX_RUNS_PER_WINDOW} runs in 10 minutes. This brake stops agents starting each other in a loop. Tell the user.`);
     }
@@ -356,4 +370,4 @@ const handlers = {
   team_roster: roster, team_send: send, team_inbox: inbox, team_ask: ask, team_run: teamRun, team_host: teamHost, board, lease, note, skills,
 };
 
-module.exports = { STACK, askPrompt, definitions, format, handlers };
+module.exports = { STACK, admit, askPrompt, definitions, format, handlers };

@@ -127,6 +127,8 @@ effort: <level>         # optional
 ## Goal      one sentence: what is true when this is finished
 ## Asked     the user's numbered items, their words, carried unchanged
 ## Limits    explicit limits, gates that apply, budget, touches: <paths for leases>
+## Baseline  checks already failing on base: command and first error line. Don't fix or re-diagnose them
+## Conventions  repo style, minimal diff, no limits or options the card didn't ask for
 ## State     done so far, each line labelled
 ## Settled   decisions not to reopen, with refs
 ## Open      unresolved items, with what each blocks

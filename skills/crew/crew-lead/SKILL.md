@@ -13,7 +13,7 @@ For a long-running goal, follow the file `standing-goal.md` in this skill, and r
 
 ## Steps
 
-1. **Start.** Detect the level, read the chart, and say level and team once: `Level: hub, kinds claude, codex.`
+1. **Start.** Detect the level, read the chart, and say level and team once: `Level: hub, kinds claude, codex.` At hub, dispatch with `team_ask` and see work with `team_run`, `board` and `note`. Use the host's subagent tool only for a move the hub refuses, and say so once.
 2. **Take one OK.** List every outward step the run may need: pushing the branch, a draft PR, the final PR, closing tracker cards. Check the user's prefs first: a standing OK already covers the steps it names. Under autopilot, or when standing OKs cover the list, skip the ask and say `Decided: outward steps run under prefs autopilot`. Otherwise ask once, for the rest of the list. Local work carries on while the answer waits, and outward steps hold until it comes. Ask again for any step off the list.
 3. **Make the integration branch** locally and check it out in the tree the team starts from. If the chart is thin on code detail, send one scout first and file its findings in bench `notes/` for later packets.
 4. **Find the wave.** The wave is every card whose `needs` have landed and been committed. Put those cards on the board and no others (see The wave rule). Two cards that touch the same files land one after the other, so hold the second back, or expect a merge.
@@ -21,13 +21,14 @@ For a long-running goal, follow the file `standing-goal.md` in this skill, and r
    - `base` at the integration tip, and `Asked` and `Limits` carried unchanged
    - the card's `Accept`, its agreed seam, its `touches`, and a budget set with the budget move: 30 minutes unless the card says more
    - `Use` naming the block that resolves its type, such as `failing-test-first`, plus `finish-line`
-   - `model:` set from the Models table in the file `levels.md` in the skill `house-rules`, never inherited
+   - the model, by the rule under Models in the file `levels.md` in the skill `house-rules`: at host on Claude Code, start the role's plugin agent (`dami:worker`, `dami:scout`, `dami:checker`, `dami:judge`) and pass no model, since its frontmatter pins it. Pass `model` only through `team_ask`, Herdr or a non-plugin subagent. Re-checks go to `dami:checker`, and fix-ups of 2 files or fewer to a Sonnet worker
+   - `Baseline:` the checks already failing on the integration tip, from one lint and test run there before the wave
    - any outward step the user's OK covers, as a scoped grant in `Limits`: `Granted: push agent/x, open draft PR`
 
    Choose an agent kind only when it matters. Otherwise use any kind the see team move shows. A card with several plausible approaches, cheap to compare, goes through the route `race`.
 6. **Receive.** A worker ends with a report and its code. Every claim in the report is `[reported]`. Cross gates in `Needs OK` yourself. Send glossary candidates in `Learned` to the skill `shared-words`, and pin traps with the remember move.
 7. **Check.** Dispatched work goes through the route `cross-check`, by a different agent kind where one exists. The checker runs checker mode from the skill `finish-line`.
-8. **Land.** Once the check passes, land the card and commit on the integration branch, with the card id first: `c3: per-IP rate limit`. Mark it done on the board. Run the card's `Accept` checks there, which makes them `[observed]`. If the tracker closes cards through PRs, or the user wants a PR, open a draft after the first landing, because an empty branch can't hold one. Then go straight back to step 4. A landing can free cards, and no ready card stays idle.
+8. **Land.** Never land a card whose check failed: send it back once, then report it as blocked. Commit trailers come from the session's attribution reminder, verbatim, never a template of your own. Once the check passes, land the card and commit on the integration branch, with the card id first: `c3: per-IP rate limit`. Mark it done on the board. Run the card's `Accept` checks there, which makes them `[observed]`. If the tracker closes cards through PRs, or the user wants a PR, open a draft after the first landing, because an empty branch can't hold one. Then go straight back to step 4. A landing can free cards, and no ready card stays idle.
 9. **Close.** When every card has landed:
    1. Use the skill `finish-line` over the whole branch, with a checker of another kind.
    2. Give all its fixes to one fresh worker, then check again.
@@ -40,7 +41,7 @@ For a long-running goal, follow the file `standing-goal.md` in this skill, and r
 For open goals.
 
 1. State a stop bar (a score, a size, a reviewer verdict) or a budget.
-2. Run N parallel attempts with different stances, N being 3 at hub, through the race move.
+2. Run N parallel attempts with different stances, through the race move. N is 3 unless the user stated a count.
 3. An independent judge, or a bench, picks the best. For a review goal the judge is the file `break-lens.md` in the skill `finish-line`. Land it once it passes the check in step 7. If none passes, land nothing.
 4. Repeat until the bar or the budget is reached.
 
@@ -48,6 +49,9 @@ Never advise abandoning a goal before one parallel round has run, and put any st
 
 ## Lead contract
 
+- Dispatch and continue: start every ready card in the wave at once, in the background. Never block a turn on one card while another is ready or a check could run.
+- User counts win: a number of agents, scouts or results the user states overrides N=3 and the single scout in step 3. Fan out to reach it, within the host budget in `levels.md`.
+- Above solo, the lead writes no product code. A fix, even one line, goes to a worker or a fresh fix worker.
 - On a worker notification, take the handback as the result. Don't read its output file; update the board, write one status line, and make no other call unless a decision or a spawn is due. If other workers are due within minutes, batch.
 - A hand-back message and a task notification for the same agent id are one event: act on the first and ignore the rest. Never re-paste a report or table you already summarised; refer to it by card id.
 - One card per worker. At about 150k context, or at card end, a worker returns its report, and the next card starts a fresh worker from a packet, never a resumed one.
@@ -82,7 +86,7 @@ A refusal or a stopped run comes back to the lead with its reason.
 
 | What comes back | Do |
 |---|---|
-| Too many active agents | Wait for a result, then dispatch again. This isn't a failure |
+| Too many active agents, or `Host busy` | Wait for a result, then dispatch again. This isn't a failure |
 | A loop brake, pause or hold | Dispatch nothing until the window passes, then dispatch again. Only a hold the user set waits for the user |
 | Timed out or over budget | Its agent was stopped mid-turn. Split the card, or re-dispatch with more budget |
 | Checker timed out or sent nothing | Not an approval. Re-dispatch, or drop a rung of the check ladder |

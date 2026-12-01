@@ -31,7 +31,7 @@ Before the user leaves, or before a wait of an hour or more, write the packet an
 
 ### Sending
 
-1. **Fill the packet** from existing artifacts, using the shape in the file `artifacts.md` in the skill `house-rules`. Tailor `Goal` to the stated focus. `Goal` and `Next` say what to achieve, not how. Name skills in `Use`; don't copy their steps. A suspected cause goes under `Open` as `[reported]`, never in `Goal`. Carry `Asked` and `Limits` unchanged. Use references over copies. Label each `State` line. List helpful skills in `Use`, and make the packet make sense without them.
+1. **Fill the packet** from existing artifacts, using the shape in the file `artifacts.md` in the skill `house-rules`. Tailor `Goal` to the stated focus. `Goal` and `Next` say what to achieve, not how. Name skills in `Use`; don't copy their steps. A suspected cause goes under `Open` as `[reported]`, never in `Goal`. Carry `Asked` and `Limits` unchanged. Fill `Baseline` from a lint and test run on `base`, or `none`, and `Conventions` from the repo's style. Use references over copies. Label each `State` line. List helpful skills in `Use`, and make the packet make sense without them.
 2. **Hand over code as code** (see the table). A description of edits is never the hand-over.
 3. **Keep it portable** when it crosses machines. Use only portable refs: inline anything that sits in the bench or a worktree path.
 4. **Redact, then measure.** It must be under 3,500 characters, and so must any prompt for a host subagent: `node -e "console.log(require('fs').readFileSync(process.argv[1],'utf8').length)" <packet>`. Move anything bigger behind a reference.
@@ -69,7 +69,7 @@ The test for a sent packet: the receiver could start with no other context.
 Sender:
 
 - One move was chosen by asking in order, and the reason for it is stated.
-- `Asked` and `Limits` are unchanged, `Next` is one concrete action, and `State` lines are labelled.
+- `Asked` and `Limits` are unchanged, `Baseline` and `Conventions` are filled, `Next` is one concrete action, and `State` lines are labelled.
 - The packet measured under 3,500 characters and is redacted.
 - Any code travels as a commit or branch that the packet names.
 - A started worker has a name or run id, and the user knows the level used and any fallback taken.
