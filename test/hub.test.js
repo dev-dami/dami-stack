@@ -152,6 +152,31 @@ test('two agents exchange messages, and each reads a message once', async () => 
   b.close();
 });
 
+test('team_send refuses an unknown name and delivers by name to that agent only', async () => {
+  const a = connect('claude-code');
+  const b = connect('codex-mcp-client');
+  const c = connect('opencode');
+  try {
+    await Promise.all([a.ready, b.ready, c.ready]);
+    await b.call('team_send', { to: 'opencode', text: 'from b' });
+    const bFull = (await c.call('team_inbox')).messages.find((m) => m.text === 'from b').from;
+    const names = (await a.call('team_roster')).agents.map((x) => x.name);
+    const bad = await a.call('team_send', { to: 'nosuchagent', text: 'hello' });
+    assert.match(bad.error, /No agent nosuchagent/);
+    assert.ok(names.every((n) => bad.error.includes(n)));
+    assert.ok((await a.call('team_send', { to: bFull, text: 'just b' })).sent);
+    assert.ok((await a.call('team_send', { to: 'all', text: 'everyone' })).sent);
+    const forB = (await b.call('team_inbox')).messages.map((m) => m.text);
+    assert.ok(forB.includes('just b') && forB.includes('everyone'));
+    const forC = (await c.call('team_inbox')).messages.map((m) => m.text);
+    assert.ok(forC.includes('everyone') && !forC.includes('just b'));
+  } finally {
+    a.close();
+    b.close();
+    c.close();
+  }
+});
+
 test('team_ask starts an agent and returns its reply, and to the inbox as well', async () => {
   const a = connect('claude-code');
   await a.ready;

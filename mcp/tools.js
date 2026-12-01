@@ -24,7 +24,7 @@ const definitions = [
   },
   {
     name: 'team_send',
-    description: 'Leave a message for a running agent, by name, kind or "all". It reads it with team_inbox.',
+    description: 'Leave a message for a running agent, by name, kind or "all". It reads it with team_inbox. Use "all" only for news that concerns every agent; anything naming a card, branch or file goes to its owner by name.',
     inputSchema: schema({ to: str, text: str }, ['to', 'text']),
   },
   {
@@ -115,6 +115,10 @@ function roster({ dir }) {
 
 function send({ dir, me }, { to, text }) {
   return withState(dir, (state) => {
+    // A mistyped name would sit unread for good, so refuse it and list who can receive.
+    if (to !== 'all' && !KINDS.includes(to) && !state.agents[to]) {
+      throw new Error(`No agent ${to}. Send to "all", a kind (${KINDS.join(', ')}) or a name: ${Object.keys(state.agents).filter((n) => !state.agents[n].left).join(', ') || 'none here'}.`);
+    }
     const id = nextId(state, 'm');
     state.messages.push({ id, from: me.name, to, text, at: Date.now(), readBy: [] });
     return { sent: id };

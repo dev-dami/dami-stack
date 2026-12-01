@@ -187,7 +187,7 @@ Done: yes | no — <what runs>, back when it lands
 ## Links      one raw https URL per line
 ```
 
-A status answer reads the board and worker state, and re-runs nothing.
+A status answer reads the board and worker state, and re-runs nothing. One status per board change; never restate an unchanged status.
 
 ## comment
 

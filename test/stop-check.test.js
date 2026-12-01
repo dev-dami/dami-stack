@@ -101,6 +101,43 @@ test('a fresh claimed board counts as running, a 3-hour-old one does not', () =>
   assert.strictEqual(boardCheck(3 * 3600000), '');
 });
 
+// Several stops in one session share a HOME, so the hook's memory carries between them.
+function session(id = 's1') {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-sess-'));
+  const env = { ...process.env, HOME: tmp, USERPROFILE: tmp, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_RUN: '', DAMI_STOP_CHECK: '', DAMI_AUTOPILOT: '', DAMI_ROLE: '' };
+  const stop = (input) => spawnSync(process.execPath, [HOOK], { cwd: tmp, env, input: JSON.stringify({ cwd: tmp, session_id: id, ...input }), encoding: 'utf8' }).stdout;
+  return { stop, tmp, done: () => fs.rmSync(tmp, { recursive: true, force: true }) };
+}
+
+test('the same running set nudges once per session, a new task nudges again', () => {
+  const s = session();
+  assert.strictEqual(JSON.parse(s.stop({ background_tasks: [{ id: 'b1' }], last_assistant_message: 'All set.' })).decision, 'block');
+  assert.strictEqual(s.stop({ background_tasks: [{ id: 'b1' }], last_assistant_message: 'Still going.' }), '');
+  assert.strictEqual(JSON.parse(s.stop({ background_tasks: [{ id: 'b1' }, { id: 'b2' }], last_assistant_message: 'More.' })).decision, 'block');
+  s.done();
+});
+
+test('DAMI_ROLE=worker passes', () => {
+  assert.strictEqual(check({ background_tasks: [{ id: 'b1' }], last_assistant_message: 'All set.' }, { DAMI_ROLE: 'worker' }), '');
+});
+
+test('the running reason is self-contained', () => {
+  const out = JSON.parse(check({ background_tasks: [{ id: 'b1' }], last_assistant_message: 'All set.' }));
+  assert.ok(out.reason.includes('Done: no'));
+  assert.ok(!out.reason.includes('artifacts.md'));
+});
+
+test('an earlier Done: line since the user last spoke passes', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-tx-'));
+  const file = path.join(tmp, 't.jsonl');
+  const line = (role, text) => JSON.stringify({ type: role, message: { role, content: [{ type: 'text', text }] } });
+  fs.writeFileSync(file, `${line('user', 'go')}\n${line('assistant', 'Done: no — tests run')}\n${line('assistant', 'Tests half way.')}\n`);
+  assert.strictEqual(check({ transcript_path: file, background_tasks: [{ id: 'b1' }], last_assistant_message: 'Tests half way.' }), '');
+  fs.writeFileSync(file, `${line('assistant', 'Done: no — tests run')}\n${line('user', 'and now?')}\n${line('assistant', 'Tests half way.')}\n`);
+  assert.ok(check({ transcript_path: file, background_tasks: [{ id: 'b1' }], last_assistant_message: 'Tests half way.' }).includes('block'));
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 test('empty stdin passes', () => {
   assert.strictEqual(check(''), '');
 });
