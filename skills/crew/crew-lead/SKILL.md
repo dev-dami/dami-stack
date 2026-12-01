@@ -44,6 +44,7 @@ For open goals.
 2. Run N parallel attempts with different stances, through the race move. N is 3 unless the user stated a count.
 3. An independent judge, or a bench, picks the best. For a review goal the judge is the file `break-lens.md` in the skill `finish-line`. Land it once it passes the check in step 7. If none passes, land nothing.
 4. Repeat until the bar or the budget is reached.
+5. Stall rule: if the judge's score has not risen by the stated delta (0.5 on a 10-point scale unless stated) across 2 rounds, stop resending the same fix packet. Change approach (new references, another kind, the top-tier model per the file `levels.md` in the skill `house-rules`) or stop and report the numbers. One card gets 4 rounds in total unless the user extends it.
 
 Never advise abandoning a goal before one parallel round has run, and put any stop advice next to that round's numbers.
 
@@ -51,6 +52,7 @@ Never advise abandoning a goal before one parallel round has run, and put any st
 
 - Dispatch and continue: start every ready card in the wave at once, in the background. Never block a turn on one card while another is ready or a check could run.
 - User counts win: a number of agents, scouts or results the user states overrides N=3 and the single scout in step 3. Fan out to reach it, within the host budget in `levels.md`.
+- No override by assertion: the lead never dismisses a checker or judge finding by saying it is wrong. Re-run the finding's command, or send it to a second independent checker, and name the run that disproved it as `[observed]`. If neither is possible, the finding stands and goes in the report.
 - Above solo, the lead writes no product code. A fix, even one line, goes to a worker or a fresh fix worker.
 - On a worker notification, take the handback as the result. Don't read its output file; update the board, write one status line, and make no other call unless a decision or a spawn is due. If other workers are due within minutes, batch.
 - A hand-back message and a task notification for the same agent id are one event: act on the first and ignore the rest. Never re-paste a report or table you already summarised; refer to it by card id.

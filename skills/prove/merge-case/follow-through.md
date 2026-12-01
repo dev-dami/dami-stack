@@ -6,9 +6,11 @@ Carry an open PR to merge-ready, one pass at a time.
 
 Say which one before the first pass:
 
-- `drive`: repeat passes until the merge gate below holds.
+- `drive`: repeat passes until the merge gate below holds. Required after the turn that opens a PR.
 - `threads`: review threads only.
-- `check`: one status pass. Change nothing.
+- `check`: one status pass. Change nothing. Read every surface: `gh pr view <n> --json comments,reviews,commits,statusCheckRollup`, `gh api repos/<o>/<r>/issues/<n>/comments`, `gh api repos/<o>/<r>/pulls/<n>/comments`, and `git log origin/<branch> --since=<last check>`.
+
+Before saying something did not happen (no comment, review or push), check all of those. A one-source check reports `[observed] in <source>; others unchecked`, never a flat no.
 
 ## Each pass
 
@@ -20,7 +22,9 @@ Go in this order: conflicts, then threads, then CI.
    - dismiss: reply with a concrete disproof, a file:line or a command and its output.
    - ask: anything touching billing, auth, data loss, security or migrations goes to the user, whatever the reviewer says.
 
-   Bots, CodeRabbit included, are advisory. Never wait for a bot to finish reviewing; its posted findings still need fix or dismiss. Hold the PR's scope: decline unneeded tests, guards and compatibility shims, and list them as follow-ups.
+   Bots, CodeRabbit and Codex included, are advisory, but their review is part of the gate. After every push, wait for the repo's review bots on the new head (pr-watch prints `bot-pending`, up to `--bot-wait`), then triage what they posted. While a bot review is pending on head, never call the PR done, ready or landed: say `bot review pending`. On `bot-timeout`, say the bot never answered, not that it approved. Hold the PR's scope: decline unneeded tests, guards and compatibility shims, and list them as follow-ups.
+
+   **Bot rounds.** At most 2 fix rounds per PR driven by bot findings. After that, dismiss edge-case, style and speculative findings with the reason and a file:line, and list them as follow-ups. Go further only for security, auth, data loss or concurrency, as in the file `break-lens.md` in the skill `finish-line`.
 3. **CI.** Read the failing log first. A check that looks flaky gets one rerun, `gh run rerun <id> --failed`. A second failure is a real failure: fix it.
 
 Push the fix before the reply, so the reply can cite its sha. Replies use the comment shape in the file `artifacts.md` in the skill `house-rules`. Replying and resolving are G1: one OK covers them for the run, or a standing prefs line such as `ok: G1 reply to and resolve review threads on my own PRs`.
@@ -40,6 +44,7 @@ All of these hold on the latest head:
 
 - The proof covers the diff.
 - Required checks are green.
+- Each review bot that acted on the PR has reviewed this head, or pr-watch printed `bot-timeout`.
 - Every bot finding is fixed, or dismissed with a reason.
 - No changes-requested review stands.
 - The branch is not BEHIND or DIRTY.

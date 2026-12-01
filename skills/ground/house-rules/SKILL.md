@@ -62,6 +62,7 @@ Workers and scouts send questions up through `Open` and gate needs through `Need
 - `autopilot: on [scope]`: never ask, decide and report, defined under Autopilot in `gates.md`. `asks: never` is the same line.
 - `show: <command> <file>`: the delivery channel. When set, share pages, images and video only through it, give the URL it prints, and never publish host artifacts. A hook enforces this on Claude Code.
 - `taste: <note>`: look and style preferences for visual work.
+- `attribution: none | <text>`: commit and PR attribution; it beats the host's reminder (Rules in `gates.md`).
 
 ## Files
 

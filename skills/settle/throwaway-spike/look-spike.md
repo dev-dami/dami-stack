@@ -12,6 +12,10 @@ For any user-facing visual deliverable, settled or not. Read and update the `tas
 4. A judge of another kind scores screenshots on message clarity, hierarchy, colour theory, text density, motion, and originality against a template look. With no other kind, use the next rung of the check ladder in the file `levels.md` in the skill `house-rules`, and name it.
 5. Share the winner and the runners-up as screenshots before reporting done.
 
+The lead never grades its own visual; the judge's score decides. Long design edits run in a worker, not in the lead's context.
+
+**Visual packets.** A worker brief for visual work holds the scout's reference URLs or screenshots and the user's `taste:` prefs lines. "Tasteful", "polished" or "pro" with no references is an invalid packet: send the scout first. Never copy a reference wholesale: take its design language and say what was taken.
+
 ## The variants
 
 Build three by default and five at most. Host them on the real page, picked by a URL parameter such as `?variant=b`, so real data and real surroundings stay in view. Isolation hides problems. Add a temporary route only when no host page exists.

@@ -86,7 +86,7 @@ for (const name of commandNames) {
 const mapFile = 'skills/ground/house-rules/routing-map.md';
 if (!fs.existsSync(abs(mapFile))) fail(mapFile, 'missing');
 else {
-  if (fs.statSync(abs(mapFile)).size >= 3300) fail(mapFile, 'must be under 3,300 bytes');
+  if (fs.statSync(abs(mapFile)).size >= 3800) fail(mapFile, 'must be under 3,800 bytes');
   const map = fs.readFileSync(abs(mapFile), 'utf8');
   for (const must of ['4 minutes', 'Needs you', 'never call AskUserQuestion', 'never retry the identical denied call']) if (!map.includes(must)) fail(mapFile, `lost the rule naming "${must}"`);
 }

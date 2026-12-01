@@ -81,7 +81,7 @@ status: open | claimed | done | dropped
 owner: <who>
 ---
 ## Outcome    behaviour wanted, or the exact question
-## Accept     independently testable criteria
+## Accept     independently testable criteria; no adjective-only ones ("polished", "pro"). Visual cards name the judge and its score bar
 ## Out        exclusions
 ```
 
@@ -126,7 +126,7 @@ effort: <level>         # optional
 ---
 ## Goal      one sentence: what is true when this is finished
 ## Asked     the user's numbered items, their words, carried unchanged
-## Limits    explicit limits, gates that apply, budget, touches: <paths for leases>
+## Limits    explicit limits, gates that apply, budget, touches: <paths for leases>, the lead's attribution line
 ## Baseline  checks already failing on base: command and first error line. Don't fix or re-diagnose them
 ## Conventions  repo style, minimal diff, no limits or options the card didn't ask for
 ## State     done so far, each line labelled

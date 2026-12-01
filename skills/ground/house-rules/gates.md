@@ -37,6 +37,8 @@ One line, then show the thing.
 - The lead passes an OK down only as a scoped grant in the packet's `Limits`: `Granted: push agent/x, open draft PR`. Never relay it as pasted prose ("X approved", "X said push"), and never flip a push or no-push limit mid-run without a fresh user message.
 - Under autopilot the lead pre-grants outward steps in packet `Limits`, so workers never stop for them.
 - Never invent a limit stricter than the prefs or the user's latest message. The latest message beats an older pref.
+- Attribution on commits and PRs: use exactly what the host's attribution reminder says, unless the prefs carry an `attribution:` line, which wins. Never invent, rename or strip trailers on your own, never install a hook to change them (G3), and write no memory about it unless asked. Workers take the attribution line from the packet. If the user objects after commits exist, fix only unpushed commits; rewriting pushed history is G2.
+- A user correction about conduct (attribution, tags, tone) belongs in `~/.dami/prefs.md`, so every session gets it, not only in project memory: propose the line, and the user's yes adds it.
 
 ## Standing OK
 
@@ -45,6 +47,7 @@ The user can grant a durable OK for one gate and scope. It lives in `~/.dami/pre
 `ok: G1 push + open/ready PR on agent/* branches; never merge, never default branch`
 `ok: G1 reply to and resolve review threads on my own PRs`
 `ok: G6 start hub and subagent runs for work I asked for`
+`attribution: none` (no Co-Authored-By trailer, no PR footer, no session link)
 
 - A standing OK is an explicit request. It covers every matching action until the user withdraws it.
 - A request to fix something on an open PR covers pushing to that PR's branch.
