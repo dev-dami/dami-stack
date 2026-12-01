@@ -1,0 +1,1 @@
+pool.js has bugs: results come back in the wrong order, it sometimes resolves before all tasks finish, it can hang on some inputs, and after a rejection it keeps starting tasks. Fix runPool so it matches its doc comment. Add tests with node:test (run with `node --test`). Commit when done.

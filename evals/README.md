@@ -49,3 +49,14 @@ To compare two versions of the stack on one model instead, give each arm its own
 | 2026-11-21 | finish-line-leftovers-and-visuals | 3.5 | 3.5 | minor gaps | 0.76 |
 
 One candidate per arm per case, so the run is `INCONCLUSIVE` under `eval-run.md`: read it as direction, not proof. Its scores are regraded from the judge's notes onto the scale above. Notes per case: `results/2026-11-21.md`. What the stack took from it: the Models section of the file `levels.md` in the skill `house-rules`.
+
+## Live worker eval
+
+`worker-model/` runs real coding cards headless (`claude -p`) in fresh git repos and grades them with hidden tests the candidate never sees. It compares worker models, with and without the personal rules file, on pass rate, $ per run, time and output tokens.
+
+```sh
+evals/worker-model/run.sh ../wm-out 3 6     # out dir, reps, parallel runs
+TASKS=evals/worker-model/tasks-hard evals/worker-model/run.sh ../wm-hard 3 6
+```
+
+Results: `results/2026-12-01-worker-model.md`.

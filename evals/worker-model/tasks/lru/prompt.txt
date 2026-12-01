@@ -1,0 +1,1 @@
+Users report that the LRU cache in lru.js evicts the wrong entries, and that updating an existing key sometimes loses data. Find and fix the bugs. Add regression tests to lru.test.js. Run them with `node --test`. Commit when done.

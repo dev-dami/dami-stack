@@ -1,0 +1,1 @@
+Rename app.store.get_user(id) to fetch_user(user_id) everywhere in this repo (all callers, keyword argument name included). Keep get_user as a deprecated alias that emits a DeprecationWarning and forwards to fetch_user. Add tests with pytest covering both names. Commit when done.

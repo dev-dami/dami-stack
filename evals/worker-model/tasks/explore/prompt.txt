@@ -1,0 +1,1 @@
+Answer from this repo, then write the answer to ANSWER.md and commit it: (1) What is the maximum --timeout that `damistack wait` accepts, and in which file is it enforced? (2) How many SKILL.md files exist under skills/? (3) Which agent card is read-only and "picks the best attempt"? Give its file path.
