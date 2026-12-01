@@ -4,7 +4,7 @@ This is the only definition. The worker card, the routing map and the role agent
 
 ## Where you write
 
-- Scratch goes only in your worktree, a `mktemp -d` under `$TMPDIR`, or the host's scratchpad. Never write to `/` or other host-global paths: `/etc`, `/usr`, `/var`, `/sys/fs/cgroup`, system services.
+- Scratch goes only in your worktree, a `mktemp -d` under `$TMPDIR`, or the host's scratchpad. Never write to `/` or other host-global paths: `/etc`, `/usr`, `/var`, `/sys/fs/cgroup`, system services. Where `$TMPDIR` is unset, `$TMPDIR/x` is `/x`: set it first (`export TMPDIR=$(mktemp -d)`).
 - Tests point config and data dirs at a temp dir, never at the real ones.
 - Before you report, remove everything you created, by exact path. Never rm several absolute root paths in one call.
 - Prefer archive over delete: `mv` to `~/.dami/trash/<date>/`. Deleting what you did not create is G7 in `gates.md`.
@@ -12,7 +12,7 @@ This is the only definition. The worker card, the routing map and the role agent
 ## Processes
 
 - Record every PID you start at launch (`cmd & echo $! > "$TMPDIR/pids"`) and kill only those. Never `pkill -f`, `pgrep -f` or `killall`: they match your own shell and kill it.
-- Kill in its own call, with nothing chained after it.
+- Kill in its own call. Only `echo`, `printf`, `sleep`, `wait`, `true`, `:` or another kill may follow it.
 - Tests that spawn processes or create cgroups clean them up in teardown. Run them under `timeout`, in their own process group (`kill -- -$PGID`) or cgroup, and confirm they are gone before you report.
 
 ## Checks and denials
