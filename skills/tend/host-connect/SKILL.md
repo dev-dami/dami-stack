@@ -20,7 +20,7 @@ Run these before saying anything is missing. Each is read-only.
 
 ## Two paths
 
-**Key login already works.** Do the rest yourself, with the user's OK for each gate:
+**Key login already works.** Do the rest yourself, with the user's OK for each gate. Under autopilot, take the reversible steps a pref covers and report `Decided: X because Y`:
 
 - `team_host {action: add, name, ssh}` registers it and records the agents installed there.
 - If Claude Code is missing there, say so. Installing it is the user's call (G3).

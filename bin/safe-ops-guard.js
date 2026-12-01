@@ -39,6 +39,17 @@ function words(piece) {
     if (quote) { if (c === quote) quote = ''; else add(c, true); continue; }
     if (c === '"' || c === "'") { quote = c; add('', true); continue; }
     if (c === '\\') { add(piece[i + 1] || '', true); i += 1; continue; }
+    if ((c === '$' && piece[i + 1] === '(') || c === '`') {
+      // A command substitution stays one word, whatever spaces it holds.
+      let j = i + 1;
+      if (c === '`') { while (j < piece.length && piece[j] !== '`') j += 1; } else {
+        let depth = 0;
+        for (; j < piece.length; j += 1) { if (piece[j] === '(') depth += 1; else if (piece[j] === ')' && --depth === 0) break; }
+      }
+      add(piece.slice(i, j + 1), false);
+      i = j;
+      continue;
+    }
     if (/\s/.test(c)) { end(); continue; }
     if (c === '>') {
       if (cur && /^[0-9&]*$/.test(cur.text) && !cur.quoted) cur = null; else end();
@@ -61,18 +72,19 @@ function head(list) {
   return i;
 }
 
-// Expands ~, $HOME, $TMPDIR and other set variables. Returns null when a variable is unset.
-function expand(text) {
+// Expands ~, $HOME, $TMPDIR, $PWD and other set variables. Returns null when a variable is
+// unset, or with blank true, the text with unset variables removed.
+function expand(text, cwd = process.cwd(), blank = false) {
   let unset = false;
   const out = text
     .replace(/^~(?=\/|$)/, os.homedir())
     .replace(/\$\{(\w+)\}|\$(\w+)/g, (_, a, b) => {
       const name = a || b;
-      const value = name === 'TMPDIR' ? (process.env.TMPDIR || os.tmpdir()) : process.env[name];
+      const value = name === 'TMPDIR' ? (process.env.TMPDIR || os.tmpdir()) : name === 'PWD' ? cwd : process.env[name];
       if (value === undefined) unset = true;
       return value || '';
     });
-  return unset ? null : out;
+  return unset && !blank ? null : out;
 }
 
 const inside = (p, dir) => { const rel = path.relative(dir, p); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
@@ -82,12 +94,34 @@ const inside = (p, dir) => { const rel = path.relative(dir, p); return rel === '
 function hostGlobal(p, cwd) {
   if (!path.isAbsolute(p) || DEVICES.test(p)) return false;
   const target = path.resolve(p);
-  const safe = [os.homedir(), os.tmpdir(), '/tmp', process.env.TMPDIR].filter(Boolean);
+  const safe = [os.homedir(), os.tmpdir(), '/tmp', '/var/tmp', process.env.TMPDIR].filter(Boolean);
   if (target === os.homedir()) return true;
   if (safe.some((dir) => inside(target, dir))) return false;
   if (inside(target, cwd) && path.resolve(cwd) !== path.parse(cwd).root) return false;
   const top = spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true, timeout: 3000 });
   return !(top.status === 0 && top.stdout.trim() && inside(target, top.stdout.trim()));
+}
+
+// The unquoted rm -r operand that could expand anywhere, or undefined. Command substitutions
+// pass. A variable the call never sets refuses only at the path root: $X, $X/ or $X/*.
+// A glob refuses when bare (*, .*), right under home or / (~/*, /*), or under a host-global dir.
+function looseRm(operands, command, cwd) {
+  const setHere = (name) => new RegExp(`(?:^|[\\s;&|(])${name}=|\\bfor\\s+${name}\\s+in\\b|\\bread\\s+(?:-\\w+\\s+)*${name}\\b`).test(command);
+  return operands.find((w) => {
+    if (w.quoted || /^(?:\$\(|`)/.test(w.text)) return false;
+    const lead = /^\$\{?(\w+)\}?(.*)$/.exec(w.text);
+    if (lead && !['HOME', 'TMPDIR', 'PWD'].includes(lead[1]) && process.env[lead[1]] === undefined) {
+      return !setHere(lead[1]) && /^\/*\.?\*?$/.test(lead[2]);
+    }
+    if (/^\.?\*$/.test(w.text)) return true;
+    const p = expand(w.text, cwd, true);
+    const glob = p.search(/[*?[]/);
+    if (glob < 0) return false;
+    const dir = path.resolve(cwd, p.slice(0, glob).replace(/[^/]*$/, '') || '.');
+    const cut = p.slice(0, glob).lastIndexOf('/');
+    if (cut >= 0 && /^\/\.?\*$/.test(p.slice(cut)) && (dir === os.homedir() || dir === path.parse(dir).root)) return true;
+    return path.isAbsolute(p) && dir !== os.homedir() && hostGlobal(dir, cwd);
+  });
 }
 
 // Returns a reason to refuse, or '' to allow.
@@ -104,7 +138,9 @@ function verdict(call) {
   const parsed = pieces(command).map(words).filter((list) => list.length);
   const names = parsed.map((list) => (list[head(list)] || { text: '' }).text);
   const trivial = (name) => ['true', ':', 'wait'].includes(name);
-  if (names.some((n) => n === 'kill' || n === 'pkill') && names.filter((n) => !trivial(n)).length > 1) return KILL_ALONE;
+  // A kill may end a chain (`sleep 5 && kill $!`); nothing may run after it.
+  const firstKill = names.findIndex((n) => n === 'kill' || n === 'pkill');
+  if (firstKill >= 0 && names.slice(firstKill + 1).some((n) => !trivial(n) && n !== 'kill')) return KILL_ALONE;
 
   for (let k = 0; k < parsed.length; k += 1) {
     const list = parsed[k];
@@ -114,11 +150,11 @@ function verdict(call) {
     const targets = list.filter((w) => w.redirect);
     if (WRITERS.has(name)) targets.push(...(['cp', 'mv'].includes(name) ? operands.slice(-1) : operands));
     if (name === 'rm' && args.some((w) => !w.quoted && /^-\w*[rR]/.test(w.text))) {
-      const loose = operands.find((w) => !w.quoted && (/\$/.test(w.text) || /^(?:\/|~)?\.?\*/.test(w.text) || (/[*?[]/.test(w.text) && /^[/~]/.test(w.text))));
+      const loose = looseRm(operands, command, cwd);
       if (loose) return LOOSE_RM(loose.text);
     }
     for (const w of targets) {
-      const p = expand(w.text);
+      const p = expand(w.text, cwd);
       if (p && hostGlobal(p, cwd)) return HOST_PATH(w.text);
     }
   }

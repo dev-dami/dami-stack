@@ -4,7 +4,7 @@ Use when a decision waits on someone other than the user. You write a questionna
 
 ## Ask the user two things
 
-Ask only what the user can always answer, one exchange each.
+Ask only what the user can always answer, one exchange each. Under autopilot, take both from the context and report `Decided: X because Y`.
 
 1. **The recipient:** their role, expertise and relationship to the user. This sets the tone and how much background to give.
 2. **What must come back:** the concrete decisions or facts needed.

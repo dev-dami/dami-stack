@@ -175,7 +175,7 @@ independent: other-kind | same-kind-fresh | self      # for checks only
 ## Learned    durable facts: glossary candidates, traps worth pinning
 ```
 
-Also under 3,500 characters whenever it returns as a message or final reply, for the same reason. Nothing in-scope, reversible and unblocked is left open: it gets fixed first. In the lead's report to the user, `Needs you` holds only gates no OK covers (under autopilot, G5 and G7) and harness denials, two at most, never options or retry questions; other `Open` items stay under `## Open`. Drop empty sections. A checker adds `## Rules findings` and `## Intent findings`, kept separate, one line per finding: `R1 [blocker|should|nit] file:line claim. Fix: ...` (`I1` for intent).
+Also under 3,500 characters whenever it returns as a message or final reply, for the same reason. Nothing in-scope, reversible and unblocked is left open: it gets fixed first. `Needs OK` is the worker's field, read by the lead; `Needs you` is the lead's block for the user, where any worker `Needs OK` the lead can't cross goes. In the lead's report to the user, `Needs you` holds only gates no OK covers (under autopilot, G5 and G7) and harness denials, two at most, never options or retry questions; other `Open` items stay under `## Open`. Drop empty sections. A checker adds `## Rules findings` and `## Intent findings`, kept separate, one line per finding: `R1 [blocker|should|nit] file:line claim. Fix: ...` (`I1` for intent).
 
 ## status
 

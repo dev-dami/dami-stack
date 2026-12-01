@@ -31,7 +31,7 @@ The unit is a block, and every block has to earn its form. The result has one vo
 3. Argue the block's form aloud: prose or list or table, inline or aside, quotation or paraphrase.
 4. Challenge what the block contributes, and whether it has wandered from the opening.
 5. Rework the material into one voice.
-6. Name each gap, and ask the user to supply it or cut it.
+6. Name each gap, and ask the user to supply it or cut it. Under autopilot, fill it from the material or cut it, and report `Decided: X because Y`.
 7. Once a block is agreed, re-read the file and append it straight away. Later changes touch one block where it sits.
 8. Repeat until the user says it is finished.
 

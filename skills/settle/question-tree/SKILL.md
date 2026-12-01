@@ -35,7 +35,7 @@ Building on a quiet guess is expensive to undo, and one question is cheap. Inter
 
 5. **Update the tree.** Each answer closes branches and may open new ones. Repeat from step 3 until no decision is left resting on a silent assumption.
 
-6. **Confirm.** Restate the settled choices and any defaults, and get the user's confirmation. Take no action on the plan before that.
+6. **Confirm.** Restate the settled choices and any defaults, and get the user's confirmation. Take no action on the plan before that. Under autopilot, skip the confirmation for reversible choices: report each as `Decided: X because Y` and carry on.
 
 7. **Write the outcome.** In a repo, write a decisions artifact to the bench's `charts/` folder, marking each choice `By: user` or `By: default`. Questions you could not close go under `Open` with what each blocks. Terms from the skill `shared-words` go under `Words`. Say where the file is. With no repo, restate the outcome in the conversation and save nothing.
 

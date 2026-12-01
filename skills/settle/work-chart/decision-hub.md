@@ -38,7 +38,7 @@ Use native tracker links, so readiness shows in the tracker's own view. Create a
 ## Starting
 
 1. Settle the end state by interview, using the skill `question-tree`.
-2. Sweep breadth-first for open decisions. If no unknowns turn up, this effort doesn't need a hub, so stop and ask the user what they want.
+2. Sweep breadth-first for open decisions. If no unknowns turn up, this effort doesn't need a hub, so stop and ask the user what they want. Under autopilot, pick the lighter route yourself and report `Decided: X because Y`.
 3. Show the hub and cards, get OK, then create and wire them. Use the skill `repo-fitting` first if tracker setup is missing.
 4. Launch every `probe` in parallel with the dispatch move. Findings go on an unmerged branch, pushed with OK, with no pull request.
 5. Stop. Resolve nothing by hand in this session.

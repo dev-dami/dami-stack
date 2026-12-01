@@ -31,6 +31,12 @@ test('a kill chained to another command is refused, a lone kill passes', () => {
   assert.strictEqual(run('kill 123 || true').status, 0);
 });
 
+test('a kill may end a chain: the recorded-PID pattern passes', () => {
+  assert.strictEqual(run('sleep 5 && kill $!').status, 0);
+  assert.strictEqual(run('node server.js & sleep 2; kill $PID').status, 0);
+  assert.strictEqual(run('sleep 5 && kill $! && npm test').status, 2);
+});
+
 test('writes to host-global paths are refused', () => {
   assert.match(run('rm -f /webci.log && rmdir /chk').stderr, /host-global/);
   assert.strictEqual(run('mkdir -p /etc/pelican').status, 2);
@@ -40,9 +46,26 @@ test('writes to host-global paths are refused', () => {
   assert.strictEqual(run('npm test 2>&1 | tee /webci.log').status, 2);
 });
 
-test('rm -r on an unquoted variable or a root glob is refused', () => {
-  assert.match(run('rm -rf $BUILD/out').stderr, /unquoted/);
-  assert.strictEqual(run('rm -rf /*').status, 2);
+test('rm -r on an unset variable at the path root or a root glob is refused', () => {
+  const env = { BUILD: undefined };
+  assert.match(run('rm -rf $BUILD/', env).stderr, /unquoted/);
+  for (const command of ['rm -rf $BUILD', 'rm -rf ${BUILD}/', 'rm -rf $BUILD/*', 'rm -rf /*', 'rm -rf *', 'rm -rf ~/*', 'rm -rf $HOME/*', `rm -rf ${require('node:os').homedir()}/*`, 'rm -rf /etc/*.conf', 'rm -rf $HOME', 'rm -rf ~']) {
+    assert.strictEqual(run(command, env).status, 2, command);
+  }
+});
+
+test('rm -r on resolvable variables and globs inside home, temp or the tree passes', () => {
+  const home = require('node:os').homedir();
+  for (const command of [
+    'rm -rf $TMPDIR/x', 'rm -rf $HOME/x', 'rm -rf $PWD/build', 'rm -rf ~/x', 'rm -rf $(mktemp -d)',
+    'rm -rf `mktemp -d`', 'dir=$(mktemp -d); rm -rf $dir', 'for dir in a b; do rm -rf $dir; done',
+    'rm -rf $BUILD/out', `rm -rf ${home}/a/*`, `rm -rf ${home}/*/node_modules`, 'rm -rf *.o', 'rm -rf /tmp/x*',
+  ]) assert.strictEqual(run(command, { BUILD: undefined }).status, 0, command);
+});
+
+test('/var/tmp is a temp location', () => {
+  assert.strictEqual(run('echo hi | tee /var/tmp/x').status, 0);
+  assert.strictEqual(run('mkdir -p /var/lib/x').status, 2);
 });
 
 test('work in the tree, temp, home and plain commands pass', () => {
