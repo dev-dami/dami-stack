@@ -93,3 +93,34 @@ test('loops that end on their own pass', () => {
   assert.strictEqual(run({ command: 'while read line; do echo "$line"; sleep 1; done < list.txt' }).status, 0);
   assert.strictEqual(run({ command: 'n=0; while [ "$n" -lt 3 ]; do sleep 1; n=$((n+1)); done' }).status, 0);
 });
+
+test('a quoted or escaped << is text, so the next line is still judged', () => {
+  assert.strictEqual(run({ command: "echo '<<EOF'\nsleep 300" }).status, 2);
+  assert.strictEqual(run({ command: 'echo "<<EOF"\nsleep 300' }).status, 2);
+  assert.strictEqual(run({ command: 'echo \\<<EOF\nsleep 300' }).status, 2);
+});
+
+test('a heredoc piped into a shell is still judged', () => {
+  assert.strictEqual(run({ command: "cat <<'EOF' | bash\nuntil curl -s x; do sleep 5; done\nEOF" }).status, 2);
+  assert.strictEqual(run({ command: "cat <<'EOF' | sudo sh -s\nsleep 300\nEOF" }).status, 2);
+  assert.strictEqual(run({ command: "cat <<'EOF' | tee w.sh\nsleep 300\nEOF" }).status, 0);
+});
+
+test('substitutions in an unquoted heredoc run and are judged; a quoted delimiter stops them', () => {
+  assert.strictEqual(run({ command: 'cat <<EOF\nhello $(sleep 300)\nEOF' }).status, 2);
+  assert.strictEqual(run({ command: 'cat <<EOF\nhello `sleep 300`\nEOF' }).status, 2);
+  assert.strictEqual(run({ command: "cat <<'EOF'\nhello $(sleep 300)\nEOF" }).status, 0);
+  assert.strictEqual(run({ command: 'cat <<EOF\nuntil we sleep 300 do it done\nEOF' }).status, 0);
+});
+
+test('a substitution inside double quotes runs and is judged; single quotes stay data', () => {
+  assert.strictEqual(run({ command: 'echo "$(sleep 300)"' }).status, 2);
+  assert.strictEqual(run({ command: 'echo "x `sleep 300` y"' }).status, 2);
+  assert.strictEqual(run({ command: "echo '$(sleep 300)'" }).status, 0);
+  assert.strictEqual(run({ command: 'echo "$(git log -1 --format=\'sleep 600\')"' }).status, 0);
+});
+
+test('the usual commit-message heredoc inside $( ) stays data', () => {
+  assert.strictEqual(run({ command: "git commit -m \"$(cat <<'EOF'\nuntil done, sleep 600; don't wait\nEOF\n)\"" }).status, 0);
+  assert.strictEqual(run({ command: 'echo "a & b" & sleep 1' }).status, 0);
+});

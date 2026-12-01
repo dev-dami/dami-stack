@@ -10,9 +10,10 @@ const MESSAGE = 'Split the wait: no call may block over 4 minutes. On Claude Cod
 // A quoted string right after `sh -c` (bash, zsh, -lc...) is shell that runs; any other
 // quoted string is data, such as a commit message or a `node -e` script.
 const SHELL_C = /\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\w*\s+$/;
-// A heredoc fed to a shell runs; any other heredoc body is data written somewhere.
-const HEREDOC = /<<[-~]?\s*(['"]?)(\w+)\1/;
+// A heredoc fed to a shell runs (`bash <<EOF`, `cat <<EOF | sh`); any other heredoc body
+// is data written somewhere, except the substitutions an unquoted delimiter still runs.
 const SHELL_IN = /(?:^|[;&|(]\s*)(?:ba|z|da|k)?sh(?:\s+-\w+)*\s*$/;
+const SHELL_PIPE = /\|\s*(?:(?:sudo|exec|env|command)\s+(?:-\S+\s+)*)*(?:\S*\/)?(?:ba|z|da|k)?sh\b/;
 
 const UNIT_S = { '': 1, s: 1, m: 60, h: 3600, d: 86400 };
 
@@ -23,21 +24,123 @@ function seconds(word) {
   return m ? Number(m[1]) * UNIT_S[m[2]] : NaN;
 }
 
-// Drops heredoc bodies that are data, keeping the line that starts each heredoc.
-function dropHeredocs(command) {
-  const out = [];
-  const lines = command.split('\n');
-  for (let i = 0; i < lines.length; i += 1) {
-    out.push(lines[i]);
-    const m = HEREDOC.exec(lines[i]);
-    if (!m || SHELL_IN.test(lines[i].slice(0, m.index).trimEnd())) continue;
-    while (i + 1 < lines.length && lines[i + 1].replace(/^\t+/, '') !== m[2]) i += 1;
-    i += 1; // The terminator line.
+// The index of the character that closes the $( or ` starting at i, or the last index.
+function closeSub(s, i) {
+  if (s[i] === '`') {
+    let j = i + 1;
+    while (j < s.length && s[j] !== '`') j += s[j] === '\\' ? 2 : 1;
+    return Math.min(j, s.length - 1);
   }
-  return out.join('\n');
+  let depth = 0;
+  let quote = '';
+  for (let j = i + 1; j < s.length; j += 1) {
+    const c = s[j];
+    if (quote) { if (c === '\\' && quote === '"') j += 1; else if (c === quote) quote = ''; continue; }
+    if (c === '\\') { j += 1; continue; }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if (c === '(') depth += 1;
+    else if (c === ')' && --depth === 0) return j;
+  }
+  return s.length - 1;
+}
+
+const opensSub = (s, i) => (s[i] === '$' && s[i + 1] === '(' && s[i + 2] !== '(') || s[i] === '`';
+
+// The command substitutions in text, $(...) and `...`, outermost only. Quotes are not
+// tracked: callers pass code whose data strings are already blanked, or heredoc text.
+function substitutions(text) {
+  const out = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\\') { i += 1; continue; }
+    if (opensSub(text, i)) { const j = closeSub(text, i); out.push(text.slice(i, j + 1)); i = j; }
+  }
+  return out;
+}
+
+// Drops heredoc bodies that are data, keeping the line that starts each heredoc. A `<<`
+// counts only in shell syntax, not inside quotes or after a backslash. A body fed to a
+// shell stays; an unquoted body keeps its substitutions, one per line, since they run.
+function dropHeredocs(command) {
+  let out = '';
+  const stack = ['code']; // code, ( for $( or a subshell, ` , " and '.
+  let pending = [];
+  let lineStart = 0;
+  for (let i = 0; i < command.length; i += 1) {
+    const c = command[i];
+    const top = stack[stack.length - 1];
+    if (top === "'") { out += c; if (c === "'") stack.pop(); continue; }
+    if (c === '\\') { out += c + (command[i + 1] || ''); i += 1; continue; }
+    if (top === '"') {
+      if (c === '"') stack.pop();
+      else if (c === '$' && command[i + 1] === '(') { stack.push('('); out += '$('; i += 1; continue; }
+      else if (c === '`') stack.push('`');
+      out += c;
+      continue;
+    }
+    if (c === "'" || c === '"') { stack.push(c); out += c; continue; }
+    if (c === '(') { stack.push('('); out += c; continue; }
+    if (c === ')') { if (top === '(') stack.pop(); out += c; continue; }
+    if (c === '`') { if (top === '`') stack.pop(); else stack.push('`'); out += c; continue; }
+    if (c === '#' && (i === 0 || /[\s;&|(]/.test(command[i - 1]))) {
+      const nl = command.indexOf('\n', i);
+      const stop = nl < 0 ? command.length : nl;
+      out += command.slice(i, stop);
+      i = stop - 1;
+      continue;
+    }
+    if (c === '<' && command[i + 1] === '<') {
+      if (command[i + 2] === '<') { out += '<<<'; i += 2; continue; }
+      let j = i + 2;
+      if (command[j] === '-' || command[j] === '~') j += 1;
+      while (command[j] === ' ' || command[j] === '\t') j += 1;
+      let delim = '';
+      let quoted = false;
+      while (j < command.length && !/[\s;&|<>()]/.test(command[j])) {
+        const d = command[j];
+        if (d === "'" || d === '"') {
+          const k = command.indexOf(d, j + 1);
+          if (k < 0) break;
+          quoted = true;
+          delim += command.slice(j + 1, k);
+          j = k + 1;
+        } else if (d === '\\') { quoted = true; delim += command[j + 1] || ''; j += 2; } else { delim += d; j += 1; }
+      }
+      if (!delim || /^\d+$/.test(delim)) { out += '<<'; i += 1; continue; }
+      pending.push({ delim, quoted, at: i - lineStart, end: j - lineStart });
+      out += command.slice(i, j);
+      i = j - 1;
+      continue;
+    }
+    out += c;
+    if (c !== '\n') continue;
+    const line = command.slice(lineStart, i);
+    lineStart = i + 1;
+    if (!pending.length) continue;
+    const feeds = pending.some((h) => SHELL_IN.test(line.slice(0, h.at).trimEnd()) || SHELL_PIPE.test(line.slice(h.end)));
+    if (!feeds) {
+      let k = i + 1;
+      for (const h of pending) {
+        const body = [];
+        while (k < command.length) {
+          const nl = command.indexOf('\n', k);
+          const stop = nl < 0 ? command.length : nl;
+          const text = command.slice(k, stop);
+          k = stop + 1;
+          if (text.replace(/^\t+/, '') === h.delim) break;
+          body.push(text);
+        }
+        if (!h.quoted) for (const sub of substitutions(body.join('\n'))) out += `${sub}\n`;
+      }
+      i = k - 1;
+      lineStart = k;
+    }
+    pending = [];
+  }
+  return out;
 }
 
 // Empties every quoted string that is data, so its words are never judged as commands.
+// A substitution inside double quotes still runs, so it stays.
 function blankData(command) {
   let out = '';
   let quote = '';
@@ -47,6 +150,12 @@ function blankData(command) {
     if (quote) {
       if (c === '\\' && quote === '"') { if (keep) out += c + (command[i + 1] || ''); i += 1; continue; }
       if (c === quote) { quote = ''; out += c; continue; }
+      if (quote === '"' && opensSub(command, i)) {
+        const j = closeSub(command, i);
+        out += c === '`' ? `\`${blankData(command.slice(i + 1, j))}\`` : `$(${blankData(command.slice(i + 2, j))})`;
+        i = j;
+        continue;
+      }
       if (keep) out += c;
       continue;
     }
@@ -57,7 +166,8 @@ function blankData(command) {
   return out;
 }
 
-// Splits at ; && || | and newlines outside quotes, so each piece is one command.
+// Splits at ; && || | & and newlines outside quotes and substitutions, so each piece is
+// one command. Redirections such as 2>&1 and &> stay whole.
 function pieces(command) {
   const out = [];
   let cur = '';
@@ -65,9 +175,11 @@ function pieces(command) {
   for (let i = 0; i < command.length; i += 1) {
     const c = command[i];
     if (c === '\\' && quote !== "'") { cur += c + (command[i + 1] || ''); i += 1; continue; }
+    if (quote !== "'" && opensSub(command, i)) { const j = closeSub(command, i); cur += command.slice(i, j + 1); i = j; continue; }
     if (quote) { cur += c; if (c === quote) quote = ''; continue; }
     if (c === '"' || c === "'") { quote = c; cur += c; continue; }
-    if (c === ';' || c === '\n' || c === '|' || (c === '&' && command[i + 1] === '&')) {
+    const background = c === '&' && command[i + 1] !== '&' && command[i + 1] !== '>' && !/[<>]/.test(command[i - 1] || '');
+    if (c === ';' || c === '\n' || c === '|' || background || (c === '&' && command[i + 1] === '&')) {
       out.push(cur);
       cur = '';
       if (c !== ';' && c !== '\n' && command[i + 1] === c) i += 1;
@@ -139,4 +251,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { verdict, blankData, dropHeredocs, pieces };
+module.exports = { verdict, blankData, dropHeredocs, pieces, substitutions };
