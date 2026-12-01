@@ -28,6 +28,7 @@ Rules and intent run as separate lenses because either can pass while the other 
    - The user asked for this review: stop at the report.
    - You started it on your own work: fix clear in-scope defects, re-check, and report those fixes plus any judgement calls left.
    - The check found the work wrong on its merits: fix the cause, not the wording.
+8. **Clean up.** After the report and any merge, remove the branch's worktree, `target` dirs and /tmp scratch, except anything unmerged or holding uncommitted work.
 
 ## Checker mode
 

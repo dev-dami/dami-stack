@@ -29,12 +29,12 @@ For a long-running goal, follow the file `standing-goal.md` in this skill, and r
    Choose an agent kind only when it matters. Otherwise use any kind the see team move shows. A card with several plausible approaches, cheap to compare, goes through the route `race`.
 6. **Receive.** A worker ends with a report and its code. Every claim in the report is `[reported]`. Cross gates in `Needs OK` yourself. Send glossary candidates in `Learned` to the skill `shared-words`, and pin traps with the remember move.
 7. **Check.** Dispatched work goes through the route `cross-check`, by a different agent kind where one exists. The checker runs checker mode from the skill `finish-line`.
-8. **Land.** Never land a card whose check failed: send it back once, then report it as blocked. Commit trailers come from the session's attribution reminder, verbatim, never a template of your own. Once the check passes, land the card and commit on the integration branch, with the card id first: `c3: per-IP rate limit`. Mark it done on the board. Run the card's `Accept` checks there, which makes them `[observed]`. If the tracker closes cards through PRs, or the user wants a PR, open a draft after the first landing, because an empty branch can't hold one. Then go straight back to step 4. A landing can free cards, and no ready card stays idle.
+8. **Land.** Never land a card whose check failed: send it back once, then report it as blocked. Commit trailers come from the session's attribution reminder, verbatim, never a template of your own. Once the check passes, land the card and commit on the integration branch, with the card id first: `c3: per-IP rate limit`. Mark it done on the board. Run the card's `Accept` checks there, which makes them `[observed]`. If the tracker closes cards through PRs, or the user wants a PR, open a draft after the first landing, because an empty branch can't hold one. Remove the card's worktree and its private build dirs; that cleanup is reversible and needs no OK. Then go straight back to step 4. A landing can free cards, and no ready card stays idle.
 9. **Close.** When every card has landed:
    1. Use the skill `finish-line` over the whole branch, with a checker of another kind.
    2. Give all its fixes to one fresh worker, then check again.
    3. Use the skill `merge-case` to open or ready the PR, and close cards the tracker's way, both under the OK.
-   4. List the worktrees left for the user to discard with `git worktree remove`.
+   4. Clean up: for each merged card, `git worktree remove --force <path>` and `git branch -d <branch>`, delete its private `target`, `.zig-cache` and /tmp scratch dirs, then `git worktree prune`. Keep and list only unmerged or dirty worktrees, as blocked work.
    5. Write the closing report.
 
 ## Race loop
@@ -111,5 +111,5 @@ After two rounds of changes on a card or a review, the lead decides; it never as
 - Each landed card has a check result with its `independent` value, and its `Accept` checks ran on the integration branch.
 - The whole-branch report from the skill `finish-line` exists, and its fixes came from one worker and were checked again.
 - Every outward step ran under an OK, and any step without one is listed as left.
-- The worktrees left for the user are listed.
+- Merged cards' worktrees and build dirs are removed, and any unmerged or dirty worktree is listed as blocked.
 - The closing report answers every `Asked` item with met, partly or not, keeps its labels, and names the level.

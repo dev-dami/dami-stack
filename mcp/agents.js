@@ -87,8 +87,14 @@ function command(run, outFile) {
 }
 
 // Parallel runs share this machine's cores, so OCR, OpenMP and make start single- or
-// two-threaded unless the caller already chose.
+// two-threaded unless the caller already chose. Worktrees share one cargo target and zig
+// cache per host instead of each filling the disk with a private copy; cargo's build lock
+// then serialises them, so the Host budget project lock still applies.
 const THREAD_LIMITS = { OMP_THREAD_LIMIT: '1', OMP_NUM_THREADS: '1', MAKEFLAGS: '-j2' };
-const threadLimits = (env) => ({ ...THREAD_LIMITS, ...env });
+const sharedCaches = () => ({
+  CARGO_TARGET_DIR: path.join(os.homedir(), '.cache', 'dami', 'cargo-target'),
+  ZIG_GLOBAL_CACHE_DIR: path.join(os.homedir(), '.cache', 'dami', 'zig'),
+});
+const threadLimits = (env) => ({ ...THREAD_LIMITS, ...sharedCaches(), ...env });
 
 module.exports = { KINDS, command, threadLimits, which };

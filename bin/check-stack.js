@@ -119,10 +119,15 @@ else {
   if (!card.includes('one background job')) fail(workerFile, 'lost the wait rule naming "one background job"');
   // Monitor is deferred on Claude Code: a call before ToolSearch loads it fails on schema.
   if (!card.includes('select:Monitor') || !card.includes('run_in_background')) fail(workerFile, 'lost the Monitor load step naming "select:Monitor" and "run_in_background"');
+  // A full /tmp drops output silently and a killed job leaves no file; neither is a test failure.
+  if (!card.includes('Dead PID') || !card.includes('df -h /tmp')) fail(workerFile, 'lost the killed-job rule naming "Dead PID" or the disk rule naming "df -h /tmp"');
 }
 // The lead checks a card's tools against the dispatch it picks, before dispatching.
 const reachFile = 'skills/ground/house-rules/levels.md';
 if (!/^## Tool reach$/m.test(fs.existsSync(abs(reachFile)) ? fs.readFileSync(abs(reachFile), 'utf8') : '')) fail(reachFile, 'lacks the ## Tool reach section');
+// Parallel workers fill the disk as well as RAM: the Host budget keeps a disk floor and a cache rule.
+const hostBudget = ((fs.existsSync(abs(reachFile)) ? fs.readFileSync(abs(reachFile), 'utf8') : '').split(/^## Host budget$/m)[1] || '').split(/^## /m)[0];
+for (const row of ['| Free disk |', '| Caches |']) if (!hostBudget.includes(row)) fail(reachFile, `Host budget lost the "${row}" row`);
 const crewFile = 'skills/crew/crew-lead/SKILL.md';
 if (fs.existsSync(abs(crewFile)) && !fs.readFileSync(abs(crewFile), 'utf8').includes('Tools needed')) fail(crewFile, 'lost the `Tools needed:` packet line');
 // Every role agent names its return path, so none ends on plain text or a file.

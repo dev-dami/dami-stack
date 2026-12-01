@@ -14,6 +14,7 @@ const RUN_WINDOW_MS = 10 * 60000;
 const ACTIVE_AGENT_MS = 10 * 60000;
 const MAX_NOTE = 2000;
 const MIN_FREE_MB = 1024;
+const MIN_FREE_DISK_GB = 5;
 
 const str = { type: 'string' };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -185,15 +186,25 @@ function teamHost({ cwd }, args) {
   return hosts.remoteControl(host, { action: control, repo, sha, name: `${path.basename(path.resolve(cwd))} on ${host.name}` });
 }
 
-// A local run refuses to start on a host already short of memory or CPU, so parallel
-// workers don't push it into OOM kills. DAMI_MAX_PARALLEL lowers the active-run cap;
-// DAMI_HOST_CHECK=0 turns the load check off.
-function admit(active, probe = { freeMb: os.freemem() / 1048576, load: os.loadavg()[0], cpus: os.cpus().length || 1 }, env = process.env) {
+// A full /tmp drops tool output silently, which reads as a test failure, so disk counts too.
+function freeDiskGb(dir = os.tmpdir()) {
+  try { const s = fs.statfsSync(dir); return (s.bavail * s.bsize) / 2 ** 30; } catch { return Infinity; }
+}
+
+// A local run refuses to start on a host already short of memory, CPU or disk, so parallel
+// workers don't push it into OOM kills or a full volume. DAMI_MAX_PARALLEL lowers the
+// active-run cap; DAMI_MIN_DISK_GB sets the disk floor; DAMI_HOST_CHECK=0 turns the checks off.
+function admit(active, probe = { freeMb: os.freemem() / 1048576, load: os.loadavg()[0], cpus: os.cpus().length || 1, diskGb: freeDiskGb() }, env = process.env) {
   const cap = Math.min(MAX_ACTIVE_RUNS, Number(env.DAMI_MAX_PARALLEL) > 0 ? Math.floor(Number(env.DAMI_MAX_PARALLEL)) : MAX_ACTIVE_RUNS);
   if (active >= cap) throw new Error(`${cap} runs are active. Wait for one with team_run.`);
   if (env.DAMI_HOST_CHECK === '0') return;
   if (probe.freeMb < MIN_FREE_MB || probe.load > probe.cpus * 1.5) {
     throw new Error(`Host busy: ${Math.round(probe.freeMb)} MB free, load ${probe.load.toFixed(1)}. Wait with team_run.`);
+  }
+  const minDisk = env.DAMI_MIN_DISK_GB && Number(env.DAMI_MIN_DISK_GB) >= 0 ? Number(env.DAMI_MIN_DISK_GB) : MIN_FREE_DISK_GB;
+  const diskGb = probe.diskGb === undefined ? Infinity : probe.diskGb;
+  if (diskGb < minDisk) {
+    throw new Error(`Host disk low: ${diskGb.toFixed(1)} GB free in ${os.tmpdir()}. Remove finished worktrees and target dirs, then retry.`);
   }
 }
 

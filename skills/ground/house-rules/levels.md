@@ -121,8 +121,11 @@ At host or herdr, nothing caps parallel work but you. A 4-core 8 GB machine runn
 | Heavy command | under `timeout` with the card's budget |
 | Project lock | `flock -w 600`, never an unbounded `flock` |
 | Before a heavy run | commit WIP, so a reboot loses nothing |
+| Free disk | 5 GB on the volume holding /tmp, checked with `df -h /tmp` before a dispatch and a heavy run. Below it, remove finished worktrees and caches, then wait |
+| Heavy-job memory | 1.5 GB per worker covers edits and tests. A build, VM or QEMU run budgets 3 GB, and an image is never read whole into memory |
+| Caches | one shared cargo target and zig cache per host. A private target dir goes when its card lands |
 
-Hub runs start with `OMP_THREAD_LIMIT=1`, `OMP_NUM_THREADS=1` and `MAKEFLAGS=-j2` unless set. Give host workers the same in their packet.
+Hub runs start with `OMP_THREAD_LIMIT=1`, `OMP_NUM_THREADS=1`, `MAKEFLAGS=-j2`, `CARGO_TARGET_DIR=~/.cache/dami/cargo-target` and `ZIG_GLOBAL_CACHE_DIR=~/.cache/dami/zig` unless set, and refuse to start under 5 GB free in /tmp (`DAMI_MIN_DISK_GB` changes it). Give host workers the same in their packet.
 
 ## Check ladder
 

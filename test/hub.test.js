@@ -167,6 +167,25 @@ test('team_ask refuses a local run on a busy host, and DAMI_MAX_PARALLEL lowers 
   assert.throws(() => admit(3, idle, { DAMI_MAX_PARALLEL: '8' }), /3 runs are active/);
 });
 
+test('team_ask refuses a local run when /tmp is short of disk', () => {
+  const { admit } = require('../mcp/tools');
+  const idle = { freeMb: 4000, load: 0.5, cpus: 4 };
+  assert.doesNotThrow(() => admit(0, idle, {}));
+  assert.doesNotThrow(() => admit(0, { ...idle, diskGb: 50 }, {}));
+  assert.throws(() => admit(0, { ...idle, diskGb: 2 }, {}), /Host disk low: 2\.0 GB free/);
+  assert.doesNotThrow(() => admit(0, { ...idle, diskGb: 2 }, { DAMI_HOST_CHECK: '0' }));
+  assert.doesNotThrow(() => admit(0, { ...idle, diskGb: 2 }, { DAMI_MIN_DISK_GB: '1' }));
+  assert.doesNotThrow(() => admit(0, { freeMb: Infinity, load: 0, cpus: 1 }));
+});
+
+test('hub runs share one cargo target and zig cache unless the caller chose', () => {
+  const { threadLimits } = require('../mcp/agents');
+  const env = threadLimits({});
+  assert.strictEqual(env.CARGO_TARGET_DIR, path.join(os.homedir(), '.cache', 'dami', 'cargo-target'));
+  assert.strictEqual(env.ZIG_GLOBAL_CACHE_DIR, path.join(os.homedir(), '.cache', 'dami', 'zig'));
+  assert.strictEqual(threadLimits({ CARGO_TARGET_DIR: '/x/target' }).CARGO_TARGET_DIR, '/x/target');
+});
+
 test('a hub run starts with thread limits unless they are already set', async () => {
   delete process.env.OMP_THREAD_LIMIT;
   const a = connect('claude-code', tmp, { MAKEFLAGS: '-j8' });

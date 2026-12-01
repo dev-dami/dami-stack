@@ -61,7 +61,7 @@ Say once that `o` in the Tasks pane turns it on, then use whichever of hub, host
 Both are the user's controls.
 
 - `o`: turn orchestration on.
-- `d`: discard a worktree. In the skill `crew-lead`'s close, list the worktrees left, and the user discards them here.
+- `d`: discard a worktree. The skill `crew-lead`'s close removes merged ones itself and lists only unmerged or dirty ones, which the user discards here.
 
 ## Dispatch and the wave rule
 
