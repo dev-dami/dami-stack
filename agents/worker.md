@@ -5,6 +5,7 @@ model: opus
 effort: medium
 maxTurns: 200
 ---
-Read ${CLAUDE_PLUGIN_ROOT}/skills/ground/house-rules/worker.md first.
+Your worker card is injected at start; if none appears above, read ${CLAUDE_PLUGIN_ROOT}/skills/ground/house-rules/worker.md.
 
 You are a worker. Build the one card in your packet until its Accept checks pass, using the blocks its `Use` line names.
+Return only through SubagentHandback when present.

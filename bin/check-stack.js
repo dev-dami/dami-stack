@@ -115,7 +115,11 @@ else {
   const card = fs.readFileSync(abs(workerFile), 'utf8');
   if (!card.includes('safe-ops.md')) fail(workerFile, 'lost the pointer to safe-ops.md');
   if (!card.includes('one plain git command')) fail(workerFile, 'lost the worktree rule naming "one plain git command"');
+  if (!card.includes('SubagentHandback')) fail(workerFile, 'lost the delivery rule naming SubagentHandback');
+  if (!card.includes('one background job')) fail(workerFile, 'lost the wait rule naming "one background job"');
 }
+// Every role agent names its return path, so none ends on plain text or a file.
+for (const file of agentFiles) if (!fs.readFileSync(abs(file), 'utf8').includes('SubagentHandback')) fail(file, 'lacks the SubagentHandback return line');
 // A worktree guard's shape refusal is not a safety denial; workers resend it as plain calls.
 const safeOpsFile = 'skills/ground/house-rules/safe-ops.md';
 if (!fs.existsSync(abs(safeOpsFile))) fail(safeOpsFile, 'missing');
@@ -132,6 +136,11 @@ for (const hook of hookGroups.flatMap((group) => group.hooks || [])) {
   if (!script || !fs.existsSync(abs(script))) fail(hooksFile, `"${hook.command}" names no script in the repo`);
   if (!(hook.timeout > 0 && hook.timeout <= 10)) fail(hooksFile, `"${hook.command}" needs a timeout of 10 seconds or less`);
 }
+// Subagents get the worker card at start and the context-cap nudge after tool calls.
+const hookEvents = fs.existsSync(abs(hooksFile)) ? JSON.parse(fs.readFileSync(abs(hooksFile), 'utf8')).hooks || {} : {};
+const runs = (event, script) => (hookEvents[event] || []).some((group) => (group.hooks || []).some((hook) => (hook.command || '').includes(script)));
+if (!runs('SubagentStart', 'bin/subagent-context.js')) fail(hooksFile, 'SubagentStart lacks bin/subagent-context.js');
+if (!runs('PostToolUse', 'bin/context-cap.js')) fail(hooksFile, 'PostToolUse lacks bin/context-cap.js');
 
 // Reference forms. The artifact header key "dami: card" has a space after the colon and stays legal.
 const skillFiles = fs.existsSync(abs('skills')) ? walk('skills') : [];

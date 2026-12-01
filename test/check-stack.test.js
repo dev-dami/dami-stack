@@ -128,3 +128,32 @@ test('a worker card that drops the safe-ops pointer fails', () => {
   assert.strictEqual(r.status, 1);
   assert.match(r.stderr, /worker\.md: lost the pointer to safe-ops\.md/);
 });
+
+test('a worker card that drops SubagentHandback or the one-job wait rule fails', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/ground/house-rules/worker.md', /SubagentHandback/g, 'the hand-back tool');
+    rewrite(dir, 'skills/ground/house-rules/worker.md', /one background job/, 'background jobs');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the delivery rule naming SubagentHandback/);
+  assert.match(r.stderr, /worker\.md: lost the wait rule naming "one background job"/);
+});
+
+test('each role agent names SubagentHandback', () => {
+  const r = checkWith((dir) => rewrite(dir, 'agents/scout.md', /^Return only through SubagentHandback.*\n/m, ''));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /agents\/scout\.md: lacks the SubagentHandback return line/);
+});
+
+test('hooks.json without the SubagentStart or context-cap hooks fails', () => {
+  const r = checkWith((dir) => {
+    const file = path.join(dir, 'hooks', 'hooks.json');
+    const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete json.hooks.SubagentStart;
+    delete json.hooks.PostToolUse;
+    fs.writeFileSync(file, JSON.stringify(json));
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /SubagentStart lacks bin\/subagent-context\.js/);
+  assert.match(r.stderr, /PostToolUse lacks bin\/context-cap\.js/);
+});
