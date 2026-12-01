@@ -251,6 +251,34 @@ function mcp() {
   return 0;
 }
 
+// Prints the recommended Claude Code allowlist; --apply merges it into ~/.claude/settings.json.
+// As root Claude Code refuses bypassPermissions, so auto mode plus this list is what keeps
+// gh comments, kills and tests from stopping at the classifier. Typing --apply is the G3 OK.
+function permissions() {
+  banner();
+  const wanted = JSON.parse(fs.readFileSync(path.join(STACK, 'docs', 'permissions.json'), 'utf8')).allow;
+  const file = path.join(os.homedir(), '.claude', 'settings.json');
+  let settings = {};
+  if (fs.existsSync(file)) settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const allow = (settings.permissions && settings.permissions.allow) || [];
+  const missing = wanted.filter((rule) => !allow.includes(rule));
+  wanted.forEach((rule) => (missing.includes(rule) ? console.log(`  ${green('+')} ${rule}`) : console.log(`    ${dim(rule)}`)));
+  const mode = settings.permissions && settings.permissions.defaultMode;
+  if (mode === 'bypassPermissions' && process.getuid && process.getuid() === 0) {
+    warn('defaultMode', 'bypassPermissions is refused as root; set "defaultMode": "auto" so this list applies');
+  }
+  if (!process.argv.includes('--apply')) {
+    console.log(`\n  ${dim(missing.length ? `${missing.length} to add. Run damistack permissions --apply to merge them into ${tilde(file)}` : `all present in ${tilde(file)}`)}\n`);
+    return 0;
+  }
+  if (!missing.length) { ok('permissions', `nothing to add in ${tilde(file)}`); return 0; }
+  settings.permissions = { ...(settings.permissions || {}), allow: [...allow, ...missing] };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+  ok('permissions', `added ${missing.length} to ${tilde(file)}`);
+  return 0;
+}
+
 // What the hub knows about this repo.
 function team() {
   banner();
@@ -424,6 +452,8 @@ function help() {
     damistack wait [ids] [--any|--all] [--timeout S]
                            Block until hub runs finish, one line each. Default: all running runs, 240 s
     damistack mcp          Print hub settings for any other MCP client
+    damistack permissions [--apply]
+                           Show the Claude Code allowlist for unattended work; --apply adds it to ~/.claude/settings.json
     damistack connect [name]              Walk through connecting a VPS: Tailscale, key, Claude Code
     damistack host add <name> [ssh]       Let the hub run agents on a remote machine
     damistack host rc <name> [start|status|stop]
@@ -442,6 +472,7 @@ const commands = {
   status,
   link,
   mcp,
+  permissions,
   team,
   host,
   wait,

@@ -110,7 +110,11 @@ for (const file of fs.existsSync(abs('skills')) ? walk('skills') : []) {
 // The worker card that the MCP server sends Claude subagents and hub runs.
 const workerFile = 'skills/ground/house-rules/worker.md';
 if (!fs.existsSync(abs(workerFile))) fail(workerFile, 'missing');
-else if (fs.statSync(abs(workerFile)).size >= 1500) fail(workerFile, 'must be under 1,500 bytes');
+else {
+  if (fs.statSync(abs(workerFile)).size >= 1500) fail(workerFile, 'must be under 1,500 bytes');
+  if (!fs.readFileSync(abs(workerFile), 'utf8').includes('safe-ops.md')) fail(workerFile, 'lost the pointer to safe-ops.md');
+}
+if (!fs.existsSync(abs('skills/ground/house-rules/safe-ops.md'))) fail('skills/ground/house-rules/safe-ops.md', 'missing');
 
 // Every plugin hook runs a script that exists, under a timeout, so none can hang a session.
 const hooksFile = 'hooks/hooks.json';

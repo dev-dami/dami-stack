@@ -1,0 +1,23 @@
+{
+  "allow": [
+    "Bash(gh issue comment:*)",
+    "Bash(gh pr comment:*)",
+    "Bash(gh pr create:*)",
+    "Bash(gh pr view:*)",
+    "Bash(gh run:*)",
+    "Bash(kill:*)",
+    "Bash(podman:*)",
+    "Bash(tailscale ip:*)",
+    "Bash(tailscale serve:*)",
+    "Bash(python3 -m http.server:*)",
+    "Bash(timeout:*)",
+    "Bash(nice:*)",
+    "Bash(git:*)",
+    "Bash(node:*)",
+    "Bash(npm test:*)",
+    "Bash(pytest:*)",
+    "Bash(bash ~/out/**)",
+    "Bash(share:*)",
+    "mcp__plugin_dami_dami__*"
+  ]
+}

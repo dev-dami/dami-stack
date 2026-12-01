@@ -139,4 +139,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { verdict };
+module.exports = { verdict, blankData, dropHeredocs, pieces };

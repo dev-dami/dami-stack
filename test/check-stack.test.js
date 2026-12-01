@@ -104,3 +104,9 @@ test('a routing map that drops the never-ask rule fails', () => {
   assert.strictEqual(r.status, 1);
   assert.match(r.stderr, /routing-map\.md: lost the rule naming "never call AskUserQuestion"/);
 });
+
+test('a worker card that drops the safe-ops pointer fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', / \(`safe-ops\.md`\)/, ''));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the pointer to safe-ops\.md/);
+});

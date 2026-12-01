@@ -158,11 +158,16 @@ The Claude Code plugin adds hooks that make a few prose rules mechanical. Each i
 |---|---|---|
 | `session-context.js` | Session start | Injects the routing map, your prefs, this machine's name, and a `git restore` line when a WIP checkpoint holds work the tree lost |
 | `wait-guard.js` | Before Bash | Refuses a call that would block for more than 4 minutes, so the prompt cache stays warm |
+| `safe-ops-guard.js` | Before Bash | Refuses `pkill -f`/`pgrep -f`/`killall` (they match the agent's own shell), `IS_SANDBOX=` and `--dangerously-skip-permissions`, a kill chained to other commands, writes to host-global paths such as `/etc` or `/chk`, and `rm -r` on an unquoted variable. Rules: `safe-ops.md` in `house-rules`. `DAMI_SAFE_OPS=0` turns it off |
 | `show-guard.js` | Before an artifact tool | When your prefs have a `show:` line, refuses publishing a host artifact and names your share command. Reading, opening and deleting still work |
 | `stop-check.js` | Stop | Asks once for the status shape when work still runs and the message has no `Done:` line, and for raw URLs when a GitHub link hides behind markdown text. `DAMI_STOP_CHECK=0` turns it off |
 | `checkpoint.js` | Stop, compaction, session end | Saves uncommitted work, new files included, as a commit under `refs/dami/wip/<branch>`. The worktree, the index and the branch are untouched, and nothing is pushed |
 
 Codex and OpenCode have no such hooks, so the prose rules still apply there.
+
+### Permissions for unattended work
+
+Claude Code refuses `bypassPermissions` when it runs as root, so on a root host it falls back to asking the auto-mode classifier about every `gh pr comment`, `kill` or test run. What works there is auto mode plus an allowlist. `damistack permissions` prints the stack's list (`docs/permissions.json`), and `damistack permissions --apply` merges it into `permissions.allow` in `~/.claude/settings.json` without duplicates. Set `"defaultMode": "auto"` there as well. Headless hub runs get the same list as `--allowedTools`, and start in auto mode on root hosts (`DAMI_CLAUDE_PERMISSION_MODE` overrides).
 
 ## Install
 
@@ -294,6 +299,7 @@ damistack link         Share the skills and hub with Codex and OpenCode
 damistack wait [ids] [--any|--all] [--timeout S]
                        Block until hub runs finish, one line each. Default: all running runs, 240 s
 damistack mcp          Print hub settings for any other MCP client
+damistack permissions [--apply]   Show the allowlist for unattended work; --apply adds it to ~/.claude/settings.json
 damistack connect [name]              Walk through connecting a VPS: Tailscale, key, Claude Code
 damistack host add <name> [ssh]       Let the hub run agents on a remote machine
 damistack host rc <name> [start|status|stop]

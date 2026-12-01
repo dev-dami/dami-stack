@@ -53,7 +53,7 @@ When they say it's done, check from step 1 again before you use the host.
 
 - `team_ask {to: claude, host: <name>, message: <packet>}`. A remote run gets the working folder as it is now and runs on its own worktree there. Write mode brings its commit back as a branch. See levels.md in the skill house-rules.
 - `team_host {action: remote_control, name, control: start}` lets the user drive sessions there from claude.ai/code. It runs until stopped.
-- `team_ask` starts Claude in acceptEdits for write and the default mode for read, on any host, and `asRoot` changes neither. A command such a run needs must already be allowed in that machine's Claude settings `[assumed]`. For a run you start over ssh on a root host, use the auto permission mode: it starts as root where bypass doesn't.
+- `team_ask` starts Claude write runs in acceptEdits, or in auto mode where the host entry has `asRoot` (bypass doesn't start as root); `DAMI_CLAUDE_PERMISSION_MODE` overrides. Write runs get the stack's allowlist from `docs/permissions.json` as `--allowedTools`; read runs use the default mode. Anything else a run needs must already be allowed in that machine's Claude settings `[assumed]`. For a run you start over ssh on a root host, use the auto permission mode.
 - When the user says stop, stop the hub's Remote Control with `control: stop`, and say whether any other Claude process is still running there.
 
 ## Done when

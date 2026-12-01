@@ -83,21 +83,43 @@ test('a Claude Code lead gets neither the worker card nor the map', async () => 
   a.close();
 });
 
+test('team_ask lets a team the user asked for start, and a denied step never stops a run', () => {
+  const { askPrompt, definitions } = require('../mcp/tools');
+  const ask = definitions.find((d) => d.name === 'team_ask');
+  assert.match(ask.description, /unless the user asked for a team or prefs grant G6/);
+  const prompt = askPrompt({ name: 'lead' }, { mode: 'write', cwd: '/w' }, 'hi');
+  assert.match(prompt, /a tool or safety check denies it, skip that step without retrying it another way/);
+  assert.match(prompt, /Never stop the whole run/);
+});
+
 test('claude write runs allow git and tests up front, and bypass prompts only isolated under autopilot', () => {
   const { command } = require('../mcp/agents');
-  const saved = process.env.DAMI_AUTOPILOT;
+  const saved = { auto: process.env.DAMI_AUTOPILOT, mode: process.env.DAMI_CLAUDE_PERMISSION_MODE };
+  const mode = (args) => args[args.indexOf('--permission-mode') + 1];
   try {
     delete process.env.DAMI_AUTOPILOT;
-    const plain = command({ kind: 'claude', mode: 'write' }).args;
+    delete process.env.DAMI_CLAUDE_PERMISSION_MODE;
+    const plain = command({ kind: 'claude', mode: 'write', asRoot: false }).args;
     assert.ok(plain.includes('--allowedTools'));
+    assert.strictEqual(mode(plain), 'acceptEdits');
     assert.match(plain[plain.indexOf('--allowedTools') + 1], /Bash\(git commit:\*\)/);
+    assert.match(plain[plain.indexOf('--allowedTools') + 1], /Bash\(gh pr comment:\*\)/);
     assert.ok(!command({ kind: 'claude', mode: 'read' }).args.includes('--allowedTools'));
+    const root = command({ kind: 'claude', mode: 'write', host: 'vps', asRoot: true }).args;
+    assert.strictEqual(mode(root), 'auto');
+    assert.ok(root.includes('--allowedTools'));
+    process.env.DAMI_CLAUDE_PERMISSION_MODE = 'auto';
+    assert.strictEqual(mode(command({ kind: 'claude', mode: 'write', asRoot: false }).args), 'auto');
+    delete process.env.DAMI_CLAUDE_PERMISSION_MODE;
     process.env.DAMI_AUTOPILOT = '1';
-    assert.ok(command({ kind: 'claude', mode: 'write', isolate: true }).args.includes('bypassPermissions'));
-    assert.ok(command({ kind: 'claude', mode: 'write', branch: 'dami/r3' }).args.includes('bypassPermissions'));
-    assert.ok(!command({ kind: 'claude', mode: 'write' }).args.includes('bypassPermissions'));
+    assert.ok(command({ kind: 'claude', mode: 'write', isolate: true, asRoot: false }).args.includes('bypassPermissions'));
+    assert.ok(command({ kind: 'claude', mode: 'write', branch: 'dami/r3', asRoot: false }).args.includes('bypassPermissions'));
+    assert.ok(!command({ kind: 'claude', mode: 'write', asRoot: false }).args.includes('bypassPermissions'));
+    assert.strictEqual(mode(command({ kind: 'claude', mode: 'write', isolate: true, asRoot: true }).args), 'auto');
   } finally {
-    if (saved === undefined) delete process.env.DAMI_AUTOPILOT; else process.env.DAMI_AUTOPILOT = saved;
+    for (const [key, name] of [['auto', 'DAMI_AUTOPILOT'], ['mode', 'DAMI_CLAUDE_PERMISSION_MODE']]) {
+      if (saved[key] === undefined) delete process.env[name]; else process.env[name] = saved[key];
+    }
   }
 });
 

@@ -42,7 +42,7 @@ Workers and scouts send questions up through `Open` and gate needs through `Need
 4. Stay in the phase asked for. Never substitute a plan, mock or placeholder for the deliverable.
 5. After a correction, reassess the evidence and fix the cause. Do not repeat the mistake or only reword.
 6. Use cross-platform tools: Node scripts, not bash, for anything shipped. Windows with cmd.exe and PowerShell is the main machine. Hooks and scripts run through `node`.
-7. Redact secrets and personal data from anything shown or leaving the session.
+7. Redact secrets and personal data from anything shown or leaving the session. Never dump whole config or env files; see `safe-ops.md`.
 
 ## Shared habits
 
@@ -66,6 +66,7 @@ Workers and scouts send questions up through `Open` and gate needs through `Need
 ## Files
 
 - `gates.md`: what needs the user's OK, how to ask, and the reminder line. Read before anything outward or hard to undo.
+- `safe-ops.md`: where agents may write, which processes they may kill, what to do after a denial, and secret handling. Read before writing outside the repo, killing a process or handling a denial.
 - `levels.md`: level detection, the tools behind each team move, the hub's limits, the check ladder. Read before the first team move.
 - `deck-adapter.md`: what changes inside a Deck thread. Read it only when `levels.md` sends you there.
 - `artifacts.md`: artifact shapes, packet, report, evidence labels, ref forms, bench layout. Read before writing or receiving any artifact.
