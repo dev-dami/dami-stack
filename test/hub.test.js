@@ -133,7 +133,7 @@ test('claude write runs allow git and tests up front, and bypass prompts only is
   }
 });
 
-test('a prefs grant for unattended runs counts as autopilot for isolated claude write runs', () => {
+test('only autopilot prefs bypass prompts; a G6 unattended grant keeps acceptEdits', () => {
   const { command } = require('../mcp/agents');
   const saved = { auto: process.env.DAMI_AUTOPILOT, mode: process.env.DAMI_CLAUDE_PERMISSION_MODE, home: process.env.HOME };
   const home = path.join(tmp, 'prefs-home');
@@ -142,8 +142,15 @@ test('a prefs grant for unattended runs counts as autopilot for isolated claude 
     delete process.env.DAMI_AUTOPILOT;
     delete process.env.DAMI_CLAUDE_PERMISSION_MODE;
     process.env.HOME = home;
-    fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), 'ok: run agents, workers and workflows unattended\n');
-    assert.ok(command({ kind: 'claude', mode: 'write', branch: 'dami/r4', asRoot: false }).args.includes('bypassPermissions'));
+    for (const grant of ['ok: run agents, workers and workflows unattended\n', 'ok: G6 run agents unattended\n']) {
+      fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), grant);
+      const g6 = command({ kind: 'claude', mode: 'write', branch: 'dami/r4', asRoot: false }).args;
+      assert.ok(g6.includes('acceptEdits') && g6.includes('--allowedTools'), grant);
+    }
+    for (const pref of ['autopilot: on\n', 'asks: never\n']) {
+      fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), pref);
+      assert.ok(command({ kind: 'claude', mode: 'write', branch: 'dami/r4', asRoot: false }).args.includes('bypassPermissions'), pref);
+    }
     const shared = command({ kind: 'claude', mode: 'write', asRoot: false }).args;
     assert.ok(shared.includes('acceptEdits') && shared.includes('--allowedTools'));
     fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), 'ok: G1 push + open/ready PR on agent/* branches\n');

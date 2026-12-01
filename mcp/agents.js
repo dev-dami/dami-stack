@@ -34,8 +34,8 @@ function modelArgs(run) {
 // host, or a local run as root, uses auto mode. run.permissionMode or
 // DAMI_CLAUDE_PERMISSION_MODE overrides. Under autopilot an isolated non-root run (its own
 // worktree branch, or a remote host) skips prompts entirely. Autopilot is DAMI_AUTOPILOT=1,
-// or a standing grant in ~/.dami/prefs.md: `autopilot: on`, `asks: never`, or an `ok:` line
-// that grants unattended runs.
+// or `autopilot: on` / `asks: never` in ~/.dami/prefs.md. A G6 standing grant (`ok: ...
+// unattended`) only lets agents start; it is not autopilot and keeps acceptEdits.
 const RECOMMENDED = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'docs', 'permissions.json'), 'utf8')).allow; } catch { return []; }
 })();
@@ -44,7 +44,7 @@ const CLAUDE_WRITE_TOOLS = [...new Set([...['git add', 'git commit', 'git checko
 function autopilot() {
   if (process.env.DAMI_AUTOPILOT === '1') return true;
   try {
-    return /^(autopilot:\s*on|asks:\s*never|ok:.*\bunattended\b)/im.test(fs.readFileSync(path.join(os.homedir(), '.dami', 'prefs.md'), 'utf8'));
+    return /^(autopilot:\s*on|asks:\s*never)\b/im.test(fs.readFileSync(path.join(os.homedir(), '.dami', 'prefs.md'), 'utf8'));
   } catch { return false; }
 }
 
