@@ -25,14 +25,14 @@ Look where grep can't: the library's source at the pinned version, wire formats,
 ## Loop
 
 - The user asked for a review: stop at the report.
-- Self-started, or under a standing OK: break, fix with fresh fixers, break again, until no verified finding is left or 2 rounds have run. Then decide by the round rule in the skill `crew-lead`: another round under autopilot's budget, or land the best passing state with findings under `Open`.
+- Self-started, or under a standing OK: break, fix with fresh fixers, break again, until no verified finding is left or 2 rounds have run. Then decide by the round rule in the skill `crew-lead`: another round under autopilot's budget (4 rounds by default), or land the best passing state with findings under `Open`.
 
 In every round:
 
 - A checker that timed out or sent no report has not approved.
 - Compare `git diff --shortstat` with the last round's. If review grew the diff, cut it back before re-checking.
 - Never agree just to end the loop.
-- Go past 2 rounds only for security, auth, data loss or concurrency.
+- Past 2 rounds: under autopilot, keep going up to its budget; otherwise go on only for security, auth, data loss or concurrency. A verified finding left when rounds stop stays open under `Open`, never dropped.
 
 ## Report
 

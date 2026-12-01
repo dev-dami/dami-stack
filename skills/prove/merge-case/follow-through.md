@@ -24,7 +24,7 @@ Go in this order: conflicts, then threads, then CI.
 
    Bots, CodeRabbit and Codex included, are advisory, but their review is part of the gate. Never wait for a bot by default: triage what is already posted on the current head, and merge on green CI plus checker. Pass `--bot-wait S` only when the user or repo asks to wait for a bot; then report `bot review pending` or, on `bot-timeout`, that the bot never answered, not that it approved. Hold the PR's scope: decline unneeded tests, guards and compatibility shims, and list them as follow-ups.
 
-   **Bot rounds.** At most 2 fix rounds per PR driven by bot findings. After that, dismiss edge-case, style and speculative findings with the reason and a file:line, and list them as follow-ups. Go further only for security, auth, data loss or concurrency, as in the file `break-lens.md` in the skill `finish-line`.
+   **Bot rounds.** At most 2 fix rounds per PR driven by bot findings. After that, list style and speculative findings as follow-ups with the reason and a file:line. A finding you verified, a reproducible crash included, is never dismissed: dismissal still needs a concrete disproof. Leave it open and report it under `Open` as the blocker the round cap left. Fix rounds go further only as in the file `break-lens.md` in the skill `finish-line`: under autopilot's budget, or for security, auth, data loss or concurrency.
 3. **CI.** Read the failing log first. A check that looks flaky gets one rerun, `gh run rerun <id> --failed`. A second failure is a real failure: fix it.
 
 To update the PR body or title, pass it from a file. If `gh pr edit` fails with "Projects (classic) is being deprecated", don't retry it: run `gh api -X PATCH repos/<o>/<r>/pulls/<n> -F body=@<file>` (add `-f title=...` as needed).

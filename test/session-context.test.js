@@ -38,7 +38,7 @@ test('an attribution: line in prefs, and the map rules on attribution, bot revie
   const out = spawnSync(process.execPath, [HOOK], { env, encoding: 'utf8' }).stdout;
   assert.match(out, /^attribution: none$/m);
   assert.ok(out.includes("the host's reminder verbatim unless prefs have `attribution:`"));
-  assert.ok(out.includes('bot review on head'));
+  assert.ok(out.includes('bot review on head only with `--bot-wait`'));
   assert.ok(out.includes('the lead never self-grades a visual'));
   fs.rmSync(home, { recursive: true, force: true });
 });
