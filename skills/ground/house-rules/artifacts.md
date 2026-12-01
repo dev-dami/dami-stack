@@ -118,7 +118,7 @@ from: claude (lead) @ hub
 to: any | codex | claude | opencode | next-session | <person>
 role: worker | scout | checker | lead
 repo: 3f9a1c2
-base: <branch>@<sha>
+base: <branch>@<sha>   # verified: the tip the worker's tree starts from
 where: <hostname>       # the machine the sender ran on
 return: final message | file:<path>
 model: <model>          # optional: see Models in levels.md
@@ -127,6 +127,7 @@ effort: <level>         # optional
 ## Goal      one sentence: what is true when this is finished
 ## Asked     the user's numbered items, their words, carried unchanged
 ## Limits    explicit limits, gates that apply, budget, touches: <paths for leases>, the lead's attribution line
+## Bootstrap  what a clean worktree needs before checks run (install deps, build, browser install, chmod +x): one plain command per line, or `none`
 ## Baseline  checks already failing on base: command and first error line. Don't fix or re-diagnose them
 ## Conventions  repo style, minimal diff, no limits or options the card didn't ask for
 ## State     done so far, each line labelled

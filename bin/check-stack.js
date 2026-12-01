@@ -111,10 +111,18 @@ for (const file of fs.existsSync(abs('skills')) ? walk('skills') : []) {
 const workerFile = 'skills/ground/house-rules/worker.md';
 if (!fs.existsSync(abs(workerFile))) fail(workerFile, 'missing');
 else {
-  if (fs.statSync(abs(workerFile)).size >= 1500) fail(workerFile, 'must be under 1,500 bytes');
-  if (!fs.readFileSync(abs(workerFile), 'utf8').includes('safe-ops.md')) fail(workerFile, 'lost the pointer to safe-ops.md');
+  if (fs.statSync(abs(workerFile)).size >= 1800) fail(workerFile, 'must be under 1,800 bytes');
+  const card = fs.readFileSync(abs(workerFile), 'utf8');
+  if (!card.includes('safe-ops.md')) fail(workerFile, 'lost the pointer to safe-ops.md');
+  if (!card.includes('one plain git command')) fail(workerFile, 'lost the worktree rule naming "one plain git command"');
 }
-if (!fs.existsSync(abs('skills/ground/house-rules/safe-ops.md'))) fail('skills/ground/house-rules/safe-ops.md', 'missing');
+// A worktree guard's shape refusal is not a safety denial; workers resend it as plain calls.
+const safeOpsFile = 'skills/ground/house-rules/safe-ops.md';
+if (!fs.existsSync(abs(safeOpsFile))) fail(safeOpsFile, 'missing');
+else if (!fs.readFileSync(abs(safeOpsFile), 'utf8').includes('too complex to verify')) fail(safeOpsFile, 'lost the "too complex to verify" refusal rule');
+// A worker's base check is one plain reset, never a rebase chain.
+const batonFile = 'skills/crew/baton-pass/SKILL.md';
+if (fs.existsSync(abs(batonFile)) && !fs.readFileSync(abs(batonFile), 'utf8').includes('git reset --hard')) fail(batonFile, 'lost the single `git reset --hard <sha>` base step');
 
 // Every plugin hook runs a script that exists, under a timeout, so none can hang a session.
 const hooksFile = 'hooks/hooks.json';

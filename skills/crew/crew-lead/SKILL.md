@@ -65,7 +65,7 @@ Never advise abandoning a goal before one parallel round has run, and put any st
 
 Only cards whose blockers have landed get dispatched, at every level. The board holds the current wave only. The full graph stays in the chart.
 
-A worktree starts from the last commit, so a card started early works without the code it depends on. A blocker has landed when its code is committed on the integration branch, not when its worker reports done. Put a card on the board only then. Mark a board card done at landing, so nothing downstream reads it as ready too soon. At solo, the rule means working cards in graph order.
+A worktree starts from the last commit, so commit the integration tip before you dispatch, and a card started early works without the code it depends on. A blocker has landed when its code is committed on the integration branch, not when its worker reports done. Put a card on the board only then. Mark a board card done at landing, so nothing downstream reads it as ready too soon. At solo, the rule means working cards in graph order.
 
 ## At each level
 
@@ -78,7 +78,7 @@ The steps stay the same. These parts change.
 | herdr | bench `board.md` | One workspace and agent per card, on its own worktree. Watch with the see team move | Other-kind workspace | Merge the branch |
 | solo | bench `board.md` | Nothing to start. Work cards in graph order on one branch | Clean second pass, labelled `self`. Say no independent check ran | Already there |
 
-On hub, host and herdr, the packet tells the worker to confirm `base`, rebase if it's wrong, merge the integration tip before reporting, and commit its work on its branch. The hub stops a run at its budget. On host and herdr, budgets are stop conditions in the brief, and nothing enforces them.
+On hub, host and herdr, the packet tells the worker to run its first-call reset to `base` and commit its work on its branch; the lead lands it by merge from its own tree, never from the worker's. Before handing out a branch, run `git worktree list`: never give a worker a branch another worktree has checked out. Give a new branch name, or a detached base sha and let the worker create the branch. The hub stops a run at its budget. On host and herdr, budgets are stop conditions in the brief, and nothing enforces them.
 
 ## Limits
 

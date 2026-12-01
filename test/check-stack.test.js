@@ -105,6 +105,24 @@ test('a routing map that drops the never-ask rule fails', () => {
   assert.match(r.stderr, /routing-map\.md: lost the rule naming "never call AskUserQuestion"/);
 });
 
+test('a worker card that drops the plain-git worktree rule fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', /one plain git command/, 'plain git'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the worktree rule naming "one plain git command"/);
+});
+
+test('safe-ops that drops the "too complex to verify" rule fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/safe-ops.md', /too complex to verify/, 'refused'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /safe-ops\.md: lost the "too complex to verify" refusal rule/);
+});
+
+test('baton-pass that drops the single reset base step fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/crew/baton-pass/SKILL.md', /git reset --hard/g, 'git rebase'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /baton-pass\/SKILL\.md: lost the single `git reset --hard <sha>` base step/);
+});
+
 test('a worker card that drops the safe-ops pointer fails', () => {
   const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', / \(`safe-ops\.md`\)/, ''));
   assert.strictEqual(r.status, 1);

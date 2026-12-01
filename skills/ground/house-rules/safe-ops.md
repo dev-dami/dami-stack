@@ -19,6 +19,7 @@ This is the only definition. The worker card, the routing map and the role agent
 
 - Never get around a root or safety check with `IS_SANDBOX=1`, `--dangerously-skip-permissions` or the like. Use a container (`podman run --rm -v "$PWD":/w -w /w`) or a non-root user.
 - After a classifier or safety-check denial, don't reword the command, split it, set an env var or take another route. Report it once under `Needs OK` (worker) or `Needs you` (lead) with the exact command and the settings.json allow rule that would clear it, then carry on with the rest of the work. Never stop the whole task for it.
+- A worktree guard's "too complex to verify" refusal is about shape, not safety. Resend the same intent as plain single commands, one per call, with no wrapper (`sh -c`, `eval`, a script file) to sneak a chain through.
 - `damistack permissions` prints the stack's recommended allowlist. As root Claude Code refuses bypass mode, so auto mode plus that list is the unattended setup.
 
 ## Secrets
