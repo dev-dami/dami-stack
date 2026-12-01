@@ -117,7 +117,14 @@ else {
   if (!card.includes('one plain git command')) fail(workerFile, 'lost the worktree rule naming "one plain git command"');
   if (!card.includes('SubagentHandback')) fail(workerFile, 'lost the delivery rule naming SubagentHandback');
   if (!card.includes('one background job')) fail(workerFile, 'lost the wait rule naming "one background job"');
+  // Monitor is deferred on Claude Code: a call before ToolSearch loads it fails on schema.
+  if (!card.includes('select:Monitor') || !card.includes('run_in_background')) fail(workerFile, 'lost the Monitor load step naming "select:Monitor" and "run_in_background"');
 }
+// The lead checks a card's tools against the dispatch it picks, before dispatching.
+const reachFile = 'skills/ground/house-rules/levels.md';
+if (!/^## Tool reach$/m.test(fs.existsSync(abs(reachFile)) ? fs.readFileSync(abs(reachFile), 'utf8') : '')) fail(reachFile, 'lacks the ## Tool reach section');
+const crewFile = 'skills/crew/crew-lead/SKILL.md';
+if (fs.existsSync(abs(crewFile)) && !fs.readFileSync(abs(crewFile), 'utf8').includes('Tools needed')) fail(crewFile, 'lost the `Tools needed:` packet line');
 // Every role agent names its return path, so none ends on plain text or a file.
 for (const file of agentFiles) if (!fs.readFileSync(abs(file), 'utf8').includes('SubagentHandback')) fail(file, 'lacks the SubagentHandback return line');
 // A worktree guard's shape refusal is not a safety denial; workers resend it as plain calls.

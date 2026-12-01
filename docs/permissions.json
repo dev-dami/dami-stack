@@ -18,6 +18,17 @@
     "Bash(pytest:*)",
     "Bash(bash ~/out/**)",
     "Bash(share:*)",
+    "WebFetch",
+    "WebSearch",
+    "Bash(gh issue view:*)",
+    "Bash(gh pr list:*)",
+    "Bash(gh api:*)",
+    "Bash(curl:*)",
+    "Bash(cut:*)",
+    "Bash(echo:*)",
+    "Bash(sed -n:*)",
+    "Bash(tsc:*)",
+    "Bash(ls:*)",
     "mcp__plugin_dami_dami__*"
   ]
 }

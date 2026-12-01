@@ -6,7 +6,7 @@
 // Plugin PreToolUse hooks also fire inside Claude Code subagents [observed]: a subagent's
 // unbounded poll loop was refused with this message when the plugin loaded via --plugin-dir.
 const CHUNK_S = 240;
-const MESSAGE = 'Split the wait: no call may block over 4 minutes. On Claude Code use the Monitor tool with an until-loop (or run_in_background); elsewhere timeout 240 sh -c "until ...; do sleep 15; done", then re-check.';
+const MESSAGE = 'Split the wait: no call may block over 4 minutes. On Claude Code use the Monitor tool with an until-loop (load it first: ToolSearch select:Monitor; if absent, use run_in_background); elsewhere timeout 240 sh -c "until ...; do sleep 15; done", then re-check.';
 // A quoted string right after `sh -c` (bash, zsh, -lc...) is shell that runs; any other
 // quoted string is data, such as a commit message or a `node -e` script.
 const SHELL_C = /\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\w*\s+$/;

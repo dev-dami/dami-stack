@@ -59,10 +59,23 @@ function claudeWriteArgs(run) {
   return ['--permission-mode', mode, '--allowedTools', CLAUDE_WRITE_TOOLS];
 }
 
+// Headless claude read runs get read, search and web tools up front, and no edit tools: a
+// plain `claude -p` has no grant for WebFetch, WebSearch or gh, and nothing can answer the
+// prompt [observed]. Codex read-only has no network, so web work goes to a claude run.
+const CLAUDE_READ_TOOLS = ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch',
+  ...['git log', 'git diff', 'git status', 'git show', 'gh issue view', 'gh issue list', 'gh pr view', 'gh pr list', 'gh pr diff',
+    'gh api', 'curl', 'ls', 'cat', 'grep', 'rg', 'find', 'head', 'tail', 'wc'].map((cmd) => `Bash(${cmd}:*)`)].join(',');
+const EDIT_TOOLS = 'Edit,Write,NotebookEdit';
+
+function claudeReadArgs(run) {
+  const chosen = [run.permissionMode, process.env.DAMI_CLAUDE_PERMISSION_MODE].find((m) => m && PERMISSION_MODE.test(m));
+  return ['--permission-mode', chosen || 'dontAsk', '--allowedTools', CLAUDE_READ_TOOLS, '--disallowedTools', EDIT_TOOLS];
+}
+
 function command(run, outFile) {
   const write = run.mode === 'write';
   if (run.kind === 'claude') {
-    return { args: ['-p', '--output-format', 'text', ...(write ? claudeWriteArgs(run) : []), ...modelArgs(run)] };
+    return { args: ['-p', '--output-format', 'text', ...(write ? claudeWriteArgs(run) : claudeReadArgs(run)), ...modelArgs(run)] };
   }
   if (run.kind === 'codex') {
     return {

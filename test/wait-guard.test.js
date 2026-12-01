@@ -85,6 +85,7 @@ test('shell under sh -c is judged, and Monitor is never judged', () => {
 
 test('the refusal points to Monitor first', () => {
   assert.match(run({ command: 'sleep 300' }).stderr, /Monitor tool/);
+  assert.match(run({ command: 'sleep 300' }).stderr, /select:Monitor/);
 });
 
 test('loops that end on their own pass', () => {

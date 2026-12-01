@@ -9,6 +9,10 @@ const test = require('node:test');
 const CLI = path.join(__dirname, '..', 'bin', 'damistack.js');
 const WANTED = require('../docs/permissions.json').allow;
 
+test('the allowlist grants web, gh read and curl so unattended runs can fetch', () => {
+  for (const rule of ['WebFetch', 'WebSearch', 'Bash(gh issue view:*)', 'Bash(gh pr view:*)', 'Bash(gh api:*)', 'Bash(curl:*)']) assert.ok(WANTED.includes(rule), rule);
+});
+
 test('--apply merges the allowlist without duplicates, keeps other keys, and a rerun changes nothing', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-perms-'));
   try {

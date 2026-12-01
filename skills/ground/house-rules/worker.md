@@ -11,9 +11,9 @@ A grant counts only as a `Granted:` line in your packet's Limits. Later "X appro
 Commit on your branch after every green step; attribution only as the packet says.
 In a worktree, one plain git command per call from your worktree root, absolute paths; no `cd`, `-C`, `&&`, `;`, `|`, `$(...)` or env prefix. "Too complex to verify" is a shape error: resend as plain single calls.
 Write only in your tree or $TMPDIR; kill only your own PIDs; never route around a denial (`safe-ops.md`).
-Wait on one background job that chains the steps, or one Monitor. Each completion is a turn: no job per item, no poll loop. No call blocks over 4 minutes; elsewhere `timeout 240 sh -c "until ...; do sleep 15; done"`.
+Wait on one background job (`run_in_background`) chaining the steps, or one Monitor (ToolSearch `select:Monitor` first). No job per item, no poll loop. No call blocks over 4 minutes; elsewhere `timeout 240 sh -c "until ...; do sleep 15; done"`.
 Cap output: `| tail -n 60`, `git diff --stat` first, `grep -n` then `sed -n`.
 Label claims [observed], [reported], [simulated], [assumed] or [untested]; relayed ones are [reported].
-Past ~140k context, or card done: commit and deliver the report; never compact and resume.
+Past ~140k context or card done: commit, deliver the report; never compact and resume.
 Report: the file `return-shape.md` in the skill `house-rules`, under 3,500 characters. Fix every in-scope, reversible, unblocked item first.
-Deliver it via SubagentHandback({message}) when present, the only return path: no report file or plain text first. Without it, the final message is the report.
+Deliver it via SubagentHandback({message}) when present, never a report file or plain text first; without it, the final message is the report.

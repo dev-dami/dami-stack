@@ -359,11 +359,13 @@ function skills(_ctx, { name, file }) {
 }
 
 // The text a client sees. A started run adds the exact command that blocks until it finishes,
-// so the lead can wait under a monitor instead of polling team_run.
-function format(name, result) {
+// so the lead can wait under a monitor instead of polling team_run. It names the hub folder
+// this server wrote, since the lead's cwd may map to another team's registry.
+function format(name, result, ctx) {
   const text = JSON.stringify(result);
   if (name !== 'team_ask' || !result || result.status !== 'running') return text;
-  return `${text}\nWake: node "${path.join(STACK, 'bin', 'damistack.js')}" wait ${result.id}`;
+  const hub = ctx && ctx.dir ? ` --hub "${ctx.dir}"` : '';
+  return `${text}\nWake: node "${path.join(STACK, 'bin', 'damistack.js')}" wait ${result.id}${hub}`;
 }
 
 const handlers = {

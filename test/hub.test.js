@@ -106,7 +106,15 @@ test('claude write runs allow git and tests up front, and bypass prompts only is
     assert.strictEqual(mode(plain), 'acceptEdits');
     assert.match(plain[plain.indexOf('--allowedTools') + 1], /Bash\(git commit:\*\)/);
     assert.match(plain[plain.indexOf('--allowedTools') + 1], /Bash\(gh pr comment:\*\)/);
-    assert.ok(!command({ kind: 'claude', mode: 'read' }).args.includes('--allowedTools'));
+    // Read runs get web and read-only shell tools, never the edit tools.
+    const read = command({ kind: 'claude', mode: 'read' }).args;
+    assert.strictEqual(mode(read), 'dontAsk');
+    const readTools = read[read.indexOf('--allowedTools') + 1].split(',');
+    for (const tool of ['WebFetch', 'WebSearch', 'Bash(gh issue view:*)', 'Bash(curl:*)']) assert.ok(readTools.includes(tool), tool);
+    for (const tool of ['Edit', 'Write', 'Bash(git commit:*)']) assert.ok(!readTools.includes(tool), tool);
+    assert.match(read[read.indexOf('--disallowedTools') + 1], /\bEdit\b.*\bWrite\b/);
+    assert.strictEqual(mode(command({ kind: 'claude', mode: 'read', permissionMode: 'plan' }).args), 'plan');
+    assert.match(plain[plain.indexOf('--allowedTools') + 1], /\bWebFetch\b.*\bWebSearch\b/);
     const root = command({ kind: 'claude', mode: 'write', host: 'vps', asRoot: true }).args;
     assert.strictEqual(mode(root), 'auto');
     assert.ok(root.includes('--allowedTools'));
@@ -272,7 +280,7 @@ test('team_run can wait for a run that is still going', async () => {
   const started = JSON.parse(text.split('\n')[0]);
   assert.strictEqual(started.status, 'running');
   assert.ok(text.includes('Wake: node '), text);
-  assert.ok(text.includes(`damistack.js" wait ${started.id}`), text);
+  assert.ok(text.includes(`damistack.js" wait ${started.id} --hub "`), text);
   assert.match(started.id, /^r\d+$/);
   const finished = await a.call('team_run', { id: started.id, wait_seconds: 20 });
   assert.strictEqual(finished.status, 'done');
@@ -483,4 +491,31 @@ test('damistack wait prints each finished run and exits on its status', () => {
   const ghost = wait('--timeout', '1');
   assert.strictEqual(ghost.status, 0, ghost.stderr);
   assert.match(ghost.stderr, /no runs are running/);
+});
+
+test('damistack wait reads the registry the Wake line names, from any cwd', async () => {
+  const work = fs.mkdtempSync(path.join(tmp, 'nogit-'));
+  const elsewhere = fs.mkdtempSync(path.join(tmp, 'elsewhere-'));
+  const a = connect('claude-code', work);
+  await a.ready;
+  const text = await a.callText('team_ask', { to: 'codex', message: 'quick one' });
+  a.close();
+  const { id } = JSON.parse(text.split('\n')[0]);
+  const [, hub] = /--hub "([^"]+)"/.exec(text) || [];
+  assert.ok(hub, text);
+  const env = { ...process.env, DAMI_HUB_DIR: path.join(tmp, 'hub') };
+  delete env.DAMI_HUB_CWD;
+  const wait = (...args) => spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'damistack.js'), 'wait', ...args], { cwd: elsewhere, env, encoding: 'utf8', timeout: 30000 });
+
+  const found = wait(id, '--hub', hub, '--timeout', '20');
+  assert.strictEqual(found.status, 0, found.stderr);
+  assert.match(found.stdout, new RegExp(`^${id} done `));
+
+  // Without --hub the other cwd maps to another registry: a non-zero exit naming the file read.
+  const lost = wait(id, '--timeout', '1');
+  assert.notStrictEqual(lost.status, 0);
+  assert.match(lost.stderr, /state\.json/);
+  const empty = wait('--timeout', '1');
+  assert.strictEqual(empty.status, 3);
+  assert.match(empty.stderr, /no runs in .*state\.json/);
 });

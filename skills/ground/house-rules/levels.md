@@ -38,11 +38,26 @@ Levels degrade per move, not as a whole.
 | race | several isolated `team_ask` runs on one brief, compare branches, the user keeps one | N workers, isolated, compare diffs | N workspaces | one attempt, and say no race ran |
 | check | `team_ask` to another kind, read mode | fresh subagent, or an other-kind workspace if Herdr is up | other-kind workspace | clean second pass, labelled `self` |
 | steer | `team_send` to a running agent. A headless run doesn't read its inbox, so stop it and re-ask with a better packet | subagent message, if supported | none | none |
-| wait | On Claude Code, Monitor the Wake line team_ask returns with `--timeout 0` appended, `timeout_ms` 1800000, re-armed on expiry; elsewhere `team_run {id, wait_seconds: 50}`, repeated | a background run under the host's Monitor tool, or `timeout 240 sh -c "until <done>; do sleep 15; done"` (on cmd.exe or PowerShell, the same loop in `node -e`), repeated | same as host | same as host |
+| wait | On Claude Code, Monitor (load it first: ToolSearch `select:Monitor`) the Wake line team_ask returns, as given with its `--hub`, with `--timeout 0` appended, `timeout_ms` 1800000, re-armed on expiry; elsewhere `team_run {id, wait_seconds: 50}`, repeated | a background run under the host's Monitor tool (ToolSearch `select:Monitor` first; if absent, `run_in_background`), or `timeout 240 sh -c "until <done>; do sleep 15; done"` (on cmd.exe or PowerShell, the same loop in `node -e`), repeated | same as host | same as host |
 | remember | `note` | bench `notes/` | bench `notes/` | bench `notes/` |
 | budget | `timeout_minutes` on `team_ask` | stop condition in the brief, and `timeout` on heavy commands (Host budget) | same | same |
 | look back | session logs | session logs | session logs | session logs |
 | other machine | not available (a packet the user carries) | not available | not available | not available |
+
+## Tool reach
+
+Before a dispatch, check the card's tools against its row: web (WebFetch, WebSearch), gh and curl, Bash, commits, deferred tools. A missing tool means pick another row, or do that part in the lead.
+
+| Dispatch | Web | gh, curl | Bash | Commit | Deferred tools |
+|---|---|---|---|---|---|
+| hub claude, read | allowed up front [untested] | view, list, api, curl | read-only commands only | no | ToolSearch `select:<name>` first [assumed] |
+| hub claude, write | yes, from `docs/permissions.json` | yes | allowlist only, unless bypass | yes | same |
+| hub codex | none: the read-only sandbox has no network [assumed] | no in read mode | yes | write mode only | none |
+| hub opencode | [untested] | [untested] | write mode only [assumed] | write mode only | [untested] |
+| host subagent (Agent tool) | only what the lead's settings allow; agent frontmatter doesn't grant it [reported] | same | same | same | ToolSearch first |
+| Herdr or host claude session | the session's own settings [assumed] | same | same | yes | ToolSearch first |
+
+Confirm a named MCP tool against the tool list, never from memory. A schema error or hook timeout: see the file `safe-ops.md` in this skill.
 
 ## Models
 

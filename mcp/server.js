@@ -86,7 +86,7 @@ function respond(method, params) {
     touch();
     try {
       const result = handler(ctx, params.arguments || {});
-      return { content: [{ type: 'text', text: format(params.name, result) }] };
+      return { content: [{ type: 'text', text: format(params.name, result, ctx) }] };
     } catch (err) {
       return { isError: true, content: [{ type: 'text', text: err.message }] };
     }

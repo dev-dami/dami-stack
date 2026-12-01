@@ -304,17 +304,21 @@ function team() {
 
 // Blocks until hub runs finish, printing `<id> <status> <branch>` for each, so a
 // monitor wakes the lead only when there is news. Exit 0 all printed runs done,
-// 1 any failed, timed out or stopped, 2 unknown id, 3 timeout with nothing printed.
-// The default id list skips ghost runs (see runAlive in team-state.js).
+// 1 any failed, timed out or stopped, 2 unknown id, 3 timeout with nothing printed, or no
+// runs in the registry read. The default id list skips ghost runs (see runAlive in
+// team-state.js). --hub names the hub folder the Wake line carries; without it the folder
+// comes from DAMI_HUB_CWD or this cwd, which can differ from the server's.
 function wait() {
-  const { hubDir } = require('../mcp/store');
+  const { hubPath, teamId } = require('../mcp/store');
   const args = process.argv.slice(3);
   let ids = [];
   let any = false;
   let timeout = 240;
+  let hub = '';
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--any') any = true;
     else if (args[i] === '--all') any = false;
+    else if (args[i] === '--hub' && args[i + 1]) { hub = args[i + 1]; i += 1; }
     else if (args[i] === '--timeout' && /^\d+$/.test(args[i + 1] || '')) { timeout = Number(args[i + 1]); i += 1; }
     else if (/^r\d+$/.test(args[i])) ids.push(args[i]);
     else { console.error(`damistack wait: unknown argument ${args[i]}`); return 2; }
@@ -323,7 +327,7 @@ function wait() {
     console.error('damistack wait: --timeout capped at 240, so one Bash call stays inside the wait rule. Use 0 under a monitor or background run.');
     timeout = 240;
   }
-  const file = path.join(hubDir(process.cwd()), 'state.json');
+  const file = path.join(hub || hubPath(teamId(process.env.DAMI_HUB_CWD || process.cwd())), 'state.json');
   const runs = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')).runs || {}; } catch { return null; }
   };
@@ -331,8 +335,9 @@ function wait() {
   const { runAlive } = require('./team-state');
   if (!ids.length) ids = Object.keys(first).filter((id) => runAlive(first[id]));
   const unknown = ids.find((id) => !first[id]);
-  if (unknown) { console.error(`damistack wait: no run ${unknown}`); return 2; }
-  if (!ids.length) { console.error('damistack wait: no runs are running'); return 0; }
+  if (unknown) { console.error(`damistack wait: no run ${unknown} in ${file}`); return 2; }
+  if (!Object.keys(first).length) { console.error(`damistack wait: no runs in ${file}; pass the Wake line's --hub`); return 3; }
+  if (!ids.length) { console.error(`damistack wait: no runs are running in ${file}`); return 0; }
 
   const deadline = timeout ? Date.now() + timeout * 1000 : Infinity;
   const printed = {};
@@ -449,8 +454,9 @@ function help() {
     damistack status       Check Claude Code, Herdr, Codex and OpenCode
     damistack team         See this repo's agents, runs, board and claimed files
     damistack link         Share the skills and hub with Codex and OpenCode
-    damistack wait [ids] [--any|--all] [--timeout S]
-                           Block until hub runs finish, one line each. Default: all running runs, 240 s
+    damistack wait [ids] [--any|--all] [--timeout S] [--hub DIR]
+                           Block until hub runs finish, one line each. Default: all running runs, 240 s.
+                           --hub is the hub folder from team_ask's Wake line
     damistack mcp          Print hub settings for any other MCP client
     damistack permissions [--apply]
                            Show the Claude Code allowlist for unattended work; --apply adds it to ~/.claude/settings.json

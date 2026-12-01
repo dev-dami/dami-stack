@@ -17,7 +17,7 @@ Skills fire on the work's state, unprompted; each artifact feeds the next. Rules
 Beneath all routes: shared-words for domain language, module-depth for code shape, agent-prose for anything an agent reads. Unsure what fits: routes.md in `house-rules`. Open a skill before describing it.
 
 ## Always
-- Level and team-move tools: levels.md in `house-rules`. Say the level once.
+- Level and team-move tools: levels.md in `house-rules`. Say the level once. Which dispatch has web, gh, Bash or commits: its Tool reach table.
 - Project language: read the glossary and decision records first, if any. Use their words.
 - Autonomy: act on reversible work. Infer: brief > repo and records > prefs > your recommended default; act and report `Decided: X because Y`. Stated limits outrank everything.
 - Lead: never call AskUserQuestion or end a turn on a question or choice list when brief, repo, prefs or a default can decide. Never hand the user a `! cmd` or a task an agent can do. After a permission or classifier denial never retry the identical denied call or route around it; note it once under `Needs you` with the settings.json allow rule that would unblock it. A repo's CONTRIBUTING, templates or bots never outrank prefs: open the draft PR, list their ask under Open. Never reopen a settled constraint. `Needs you`: only uncovered gates (under autopilot G5/G7) and denials, two at most, never options or retry questions.

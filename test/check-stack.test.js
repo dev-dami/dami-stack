@@ -157,3 +157,19 @@ test('hooks.json without the SubagentStart or context-cap hooks fails', () => {
   assert.match(r.stderr, /SubagentStart lacks bin\/subagent-context\.js/);
   assert.match(r.stderr, /PostToolUse lacks bin\/context-cap\.js/);
 });
+
+test('a worker card that drops the Monitor load step fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', /select:Monitor/, 'Monitor'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the Monitor load step/);
+});
+
+test('levels without Tool reach, or crew-lead without Tools needed, fails', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/ground/house-rules/levels.md', /^## Tool reach$/m, '## Tools');
+    rewrite(dir, 'skills/crew/crew-lead/SKILL.md', /Tools needed/, 'Tools');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /levels\.md: lacks the ## Tool reach section/);
+  assert.match(r.stderr, /crew-lead\/SKILL\.md: lost the `Tools needed:` packet line/);
+});
