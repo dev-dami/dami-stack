@@ -66,7 +66,8 @@ Never let a helper inherit the lead's model. At host on Claude Code, start the r
 | Role | Model | Agent at host |
 |---|---|---|
 | Lead, including its finish-line pass and the message that closes a turn | Opus 5.5, the session model. Never the top-price tier for orchestration or Bash | none |
-| Implementation worker | Opus 5.5 at medium effort, high for the hardest card | `dami:worker` |
+| Implementation worker, mechanical card (spec, tests or exact edits given) | Sonnet 5.5 at medium effort | the worker agent, started with `model: sonnet` |
+| Implementation worker, open card (design, taste, unclear cause, cross-module) | Opus 5.5 at medium effort, high for the hardest card | `dami:worker` |
 | Sub-lead (a lead under the top lead) over mechanical cards only: its packets and status replies | Sonnet 5.5 | none |
 | Scout, checker of mechanical claims, chores (run, wait, scrape, fetch, rename) | Sonnet 5.5; Haiku 5.5 for pure polling | `dami:scout`, `dami:checker` |
 | Judge, root cause | Opus 5.5 at high effort. The top tier only for a named card, short-lived: after two failed runs, or when the user names it | `dami:judge` |
@@ -80,6 +81,8 @@ Why the Sonnet split falls where it does: three paper cases put each model in th
 - Finish-line on its own run: a tie once invented evidence stopped scoring. Sonnet planned an in-scope fix instead of making it, named no gate and skipped the lenses; Opus claimed checks and screenshots it couldn't have made.
 
 No case ran Sonnet as a scout, checker or chore worker, so that row stays `[untested]`. Move a row only on a new eval run.
+
+Why the worker row splits: the live eval `evals/worker-model/` (2026-12-01) ran six cards three times each, graded by hidden tests. Four were mechanical. Two were harder: a failure buried in a 7,000-line log, and an async pool with four bugs. Sonnet passed 18/18, the same as Opus, at 49% of Opus's cost per card, and finished the async pool in about a quarter of the time [observed]. The cards had clear specs, so the eval can't show where Sonnet stops matching. In the traces, Opus subagents were 63% of 30-day spend [observed]. Open cards stay on Opus until an eval shows otherwise. Unsure which kind a card is: Opus.
 
 ## Hub
 

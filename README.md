@@ -320,6 +320,12 @@ It uses your normal Herdr session. Set `DAMISTACK_SESSION` to use another.
 
 `evals/` holds paper cases for showing that a rewrite or a model swap kept the stack's behaviour, how to re-run them on two models, and past results. See `evals/README.md`.
 
+`evals/worker-model/` is a live eval. It runs real coding cards headless and grades them with hidden tests, to compare worker models on pass rate and cost.
+
+`scripts/trace-levers/levers.py` reads an ai-traces DuckDB (`~/.ai-traces/traces.duckdb`) and ranks where tokens go: subagent model mix, contexts past 200k, cache rewrites after long waits, big tool outputs, re-reads.
+
+`profile/` holds the owner's personal rule files: `CLAUDE.md` for Claude Code and `AGENTS.md` for Codex, OpenCode and Pi. `profile/install.sh` copies them into place on a machine and backs up any file it replaces.
+
 ## Credits
 
 Designed and written for Damilare Osibanjo. Inspired by [Matt Pocock's skills](https://github.com/mattpocock/skills).
