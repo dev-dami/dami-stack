@@ -2,7 +2,7 @@
 // pr-watch: watch one GitHub pull request and print one line per new event.
 //
 //   node pr-watch.js [<pr number|url>] [--repo o/r] [--until ready|green|any-change]
-//                    [--max-seconds N] [--interval S]
+//                    [--max-seconds N] [--interval S] [--bot-wait S]
 //
 // Stdout carries only events, `<kind> <detail>`, so each line can wake an agent.
 // Exit: 0 the --until condition holds, or merged; 1 an event needs action;
@@ -10,6 +10,8 @@
 // nothing new, and nothing is printed. --max-seconds defaults to 240 and is capped
 // there, so one Bash call stays inside the wait rule; 0 means unbounded, for a
 // monitor or background run. State in ~/.dami/pr-watch/ means a restart repeats nothing.
+// Once a review bot has acted on the PR, ready also waits for one on the current head,
+// printing `bot-pending`, for up to --bot-wait seconds (default 0: off; never stall on bots unless asked); then `bot-timeout`.
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -17,7 +19,10 @@ const path = require('path');
 
 const CAP = 240;
 const FIELDS = 'number,url,state,isDraft,mergeable,mergeStateStatus,headRefOid,reviewDecision,statusCheckRollup,comments,reviews,author';
-const REVIEW_BOTS = ['coderabbitai', 'greptile', 'greptile-apps', 'macroscope', 'macroscopeapp', 'cursor', 'copilot-pull-request-reviewer'];
+const REVIEW_BOTS = ['coderabbitai', 'greptile', 'greptile-apps', 'macroscope', 'macroscopeapp', 'cursor', 'copilot-pull-request-reviewer',
+  'chatgpt-codex-connector', 'codex', 'gemini-code-assist'];
+// A review bot's comment saying it is still at work: its review on this head hasn't landed.
+const IN_PROGRESS = /review(ing)? in progress|currently (reviewing|processing)|:eyes:|\u{1F440}/iu;
 // CI and deploy bots report through checks, so their comments add nothing.
 const STATUS_BOTS = ['github-actions', 'vercel', 'netlify', 'codecov'];
 const FAILED = ['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'];
@@ -34,7 +39,7 @@ function die(message, code = 2) {
 }
 
 function parseArgs(argv) {
-  const opts = { pr: null, repo: null, until: 'ready', maxSeconds: CAP, interval: 30 };
+  const opts = { pr: null, repo: null, until: 'ready', maxSeconds: CAP, interval: 30, botWait: 0 };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => {
@@ -50,7 +55,8 @@ function parseArgs(argv) {
     else if (arg === '--until') opts.until = value();
     else if (arg === '--max-seconds') opts.maxSeconds = number(value());
     else if (arg === '--interval') opts.interval = Math.max(1, number(value()));
-    else if (arg === '-h' || arg === '--help') die('usage: pr-watch.js [<pr>] [--repo o/r] [--until ready|green|any-change] [--max-seconds N] [--interval S]', 0);
+    else if (arg === '--bot-wait') opts.botWait = number(value());
+    else if (arg === '-h' || arg === '--help') die('usage: pr-watch.js [<pr>] [--repo o/r] [--until ready|green|any-change] [--max-seconds N] [--interval S] [--bot-wait S]', 0);
     else if (!arg.startsWith('-') && !opts.pr) opts.pr = arg;
     else die(`unknown argument ${arg}`);
   }
@@ -124,7 +130,7 @@ function checkState(rollup) {
 }
 
 // Turns one snapshot into events, each with a stable id for de-duplication.
-function events(pr, threadList, state, partial = false) {
+function events(pr, threadList, state, partial = false, botWait = 0) {
   const out = [];
   const add = (id, line) => out.push({ id, line, kind: line.split(' ')[0] });
   const head = pr.headRefOid;
@@ -139,11 +145,17 @@ function events(pr, threadList, state, partial = false) {
   if (checks.checks.length && checks.done) add(`done:${head}`, `checks-done ${checks.failed.length ? 'fail' : 'pass'}`);
 
   const verdicts = {}; // Each human's latest verdict; reviewDecision is empty when reviews aren't required.
+  const bots = new Set(); // Review bots that ever acted on this PR.
+  let botOnHead = state.botHead === head;
   for (const r of pr.reviews || []) {
     const login = (r.author || {}).login || 'ghost';
     if (login === me || r.state === 'PENDING') continue;
     if (reviewBot(login) || /\[bot\]$/.test(login)) {
-      if ((r.commit || {}).oid === head) add(`review:${r.id}`, `bot-review ${login}`);
+      if (reviewBot(login)) bots.add(login);
+      if ((r.commit || {}).oid === head) {
+        add(`review:${r.id}`, `bot-review ${login}`);
+        botOnHead = true;
+      }
     } else {
       add(`review:${r.id}`, `review ${login} ${r.state}`);
       if (r.state !== 'COMMENTED') verdicts[login] = r.state;
@@ -152,8 +164,16 @@ function events(pr, threadList, state, partial = false) {
   for (const c of pr.comments || []) {
     const login = (c.author || {}).login || 'ghost';
     if (login === me || (isBot(login) && !reviewBot(login))) continue;
-    out.push({ id: `comment:${c.id || c.url}`, line: `comment ${login} ${c.url}`, kind: reviewBot(login) ? 'bot-comment' : 'comment' });
+    if (!reviewBot(login)) {
+      add(`comment:${c.id || c.url}`, `comment ${login} ${c.url}`);
+      continue;
+    }
+    bots.add(login);
+    add(`comment:${c.id || c.url}`, `bot-comment ${login} ${c.url}`);
+    const onHead = Date.parse(c.createdAt || '') >= (state.headSince || Infinity);
+    if (onHead && !IN_PROGRESS.test(c.body || '')) botOnHead = true;
   }
+  if (botOnHead) state.botHead = head;
   // A thread whose last word is the author's is answered, waiting on the other side.
   const open = threadList.filter((t) => t.login !== me);
   open.forEach((t) => add(`thread:${t.id}`, `thread ${t.login} ${t.path}:${t.line} ${t.url}`));
@@ -161,7 +181,16 @@ function events(pr, threadList, state, partial = false) {
   const merge = pr.mergeStateStatus;
   if (merge === 'BEHIND') add(`behind:${head}`, 'behind');
   if (merge === 'DIRTY') add(`dirty:${head}`, 'dirty');
-  const ready = green && pr.mergeable === 'MERGEABLE' && !['BEHIND', 'DIRTY'].includes(merge)
+  // A bot that reviewed earlier heads will likely review this one: never call it ready before then.
+  let botGate = true;
+  if (bots.size && !botOnHead) {
+    const who = [...bots].join(',');
+    if (Date.now() - (state.headSince || 0) < botWait * 1000) {
+      add(`botpend:${head}`, `bot-pending ${who}`);
+      botGate = false;
+    } else add(`bottimeout:${head}`, `bot-timeout ${who}`);
+  }
+  const ready = botGate && green && pr.mergeable === 'MERGEABLE' && !['BEHIND', 'DIRTY'].includes(merge)
     && pr.reviewDecision !== 'CHANGES_REQUESTED' && !Object.values(verdicts).includes('CHANGES_REQUESTED') && !open.length
     && !partial; // Threads unread or read from REST: resolution unknown, so never call it ready.
   if (ready) add(`ready:${head}`, 'ready');
@@ -232,7 +261,7 @@ async function main() {
       note(`threads unread this poll: ${err.message}`);
     }
     if (state.head !== pr.headRefOid) state.headSince = Date.now();
-    const snap = events(pr, threadList, state, partial);
+    const snap = events(pr, threadList, state, partial, opts.botWait);
     state.head = pr.headRefOid;
     const fresh = snap.list.filter((e) => !seen.has(e.id));
     fresh.forEach((e) => { seen.add(e.id); say(e.line); });

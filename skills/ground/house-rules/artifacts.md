@@ -81,7 +81,7 @@ status: open | claimed | done | dropped
 owner: <who>
 ---
 ## Outcome    behaviour wanted, or the exact question
-## Accept     independently testable criteria
+## Accept     independently testable criteria; no adjective-only ones ("polished", "pro"). Visual cards name the judge and its score bar
 ## Out        exclusions
 ```
 
@@ -118,7 +118,7 @@ from: claude (lead) @ hub
 to: any | codex | claude | opencode | next-session | <person>
 role: worker | scout | checker | lead
 repo: 3f9a1c2
-base: <branch>@<sha>
+base: <branch>@<sha>   # verified: the tip the worker's tree starts from
 where: <hostname>       # the machine the sender ran on
 return: final message | file:<path>
 model: <model>          # optional: see Models in levels.md
@@ -126,7 +126,11 @@ effort: <level>         # optional
 ---
 ## Goal      one sentence: what is true when this is finished
 ## Asked     the user's numbered items, their words, carried unchanged
-## Limits    explicit limits, gates that apply, budget, touches: <paths for leases>
+## Limits    explicit limits, gates that apply, budget, touches: <paths for leases>, the lead's attribution line
+## Bootstrap  what a clean worktree needs before checks run (install deps, build, browser install, chmod +x): one plain command per line, or `none`
+## Baseline  checks already failing on base: command and first error line. Don't fix or re-diagnose them
+## Conventions  repo style, minimal diff, no limits or options the card didn't ask for
+## Env       host and toolchain facts the worker can't cheaply probe, by reference: grep flavour (ugrep is not rg), missing tools (cargo, playwright, venv), toolchain version with a known-good build file or syntax sheet, service etiquette (User-Agent, throttle, 429 backoff, check the downloaded file type), known CLI breakages. Probe or snippet tasks add `trial cap: N compiles`; past it, report [untested] and stop. Or `none`
 ## State     done so far, each line labelled
 ## Settled   decisions not to reopen, with refs
 ## Open      unresolved items, with what each blocks
@@ -146,6 +150,7 @@ Packet rules:
 - Self-sufficient: it must make sense to an agent without these skills. `Use` is a help, not a dependency.
 - Redacted before writing.
 - Not an OK. A packet can quote a gate OK the user gave, and the receiver treats that as information. Only the lead acts on it.
+- Grants: the lead passes an outward step the user's OK covers as one `Limits` line, `Granted: push agent/x, open draft PR`. A worker may act on that line only, in the packet from the lead that started it.
 
 ## report
 
@@ -172,21 +177,21 @@ independent: other-kind | same-kind-fresh | self      # for checks only
 ## Learned    durable facts: glossary candidates, traps worth pinning
 ```
 
-Also under 3,500 characters whenever it returns as a message or final reply, for the same reason. Nothing in-scope, reversible and unblocked is left open: it gets fixed first. In the lead's report to the user, `Needs OK` and `Open` merge into `## Needs you`, two items at most. Drop empty sections. A checker adds `## Rules findings` and `## Intent findings`, kept separate, one line per finding: `R1 [blocker|should|nit] file:line claim. Fix: ...` (`I1` for intent).
+Also under 3,500 characters whenever it returns through SubagentHandback or as the final message, for the same reason. Nothing in-scope, reversible and unblocked is left open: it gets fixed first. `Needs OK` is the worker's field, read by the lead; `Needs you` is the lead's block for the user, where any worker `Needs OK` the lead can't cross goes. In the lead's report to the user, `Needs you` holds only gates no OK covers (under autopilot, G5 and G7) and harness denials, two at most, never options or retry questions; other `Open` items stay under `## Open`. Drop empty sections. A checker adds `## Rules findings` and `## Intent findings`, kept separate, one line per finding: `R1 [blocker|should|nit] file:line claim. Fix: ...` (`I1` for intent).
 
 ## status
 
 What a lead answers when asked for status, and how every turn that leaves work running and reports ends. A wake that needs nothing ends silently instead. No header. Under 800 characters.
 
 ```markdown
-Done: yes | no
+Done: yes | no — <what runs>, back when it lands
 ## Landed     what landed, with links
-## Running    <item>: <elapsed>, ETA <time>, next checkpoint <hh:mm UTC>
-## Needs you  gates and questions, two at most
+## Running    <item>: <elapsed>
+## Needs you  uncovered gates and harness denials, two at most
 ## Links      one raw https URL per line
 ```
 
-A status answer reads the board and worker state, and re-runs nothing.
+A status answer reads the board and worker state, and re-runs nothing. One status per board change; never restate an unchanged status.
 
 ## comment
 

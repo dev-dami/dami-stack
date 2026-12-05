@@ -8,7 +8,7 @@ Pick the first that holds. Say which, once, when a block first uses a team move:
 
 | Level | Test |
 |---|---|
-| hub | You can call the dami hub's `team_ask` tool. Hosts may prefix the name, for example `mcp__dami__team_ask` or `mcp__plugin_dami_dami__team_ask` |
+| hub | You can call the dami hub's `team_ask` tool. Hosts may prefix the name, for example `mcp__dami__team_ask` or `mcp__plugin_dami_dami__team_ask`. A name listed only as a deferred tool counts: load it (ToolSearch `select:<name>` on Claude Code) and you are at hub |
 | host | You have a subagent tool of your own. Check your tool list, don't assume |
 | herdr | `HERDR_ENV=1`, or `herdr agent list` succeeds |
 | solo | None of the above |
@@ -38,15 +38,30 @@ Levels degrade per move, not as a whole.
 | race | several isolated `team_ask` runs on one brief, compare branches, the user keeps one | N workers, isolated, compare diffs | N workspaces | one attempt, and say no race ran |
 | check | `team_ask` to another kind, read mode | fresh subagent, or an other-kind workspace if Herdr is up | other-kind workspace | clean second pass, labelled `self` |
 | steer | `team_send` to a running agent. A headless run doesn't read its inbox, so stop it and re-ask with a better packet | subagent message, if supported | none | none |
-| wait | On Claude Code, Monitor the Wake line team_ask returns with `--timeout 0` appended, `timeout_ms` 1800000, re-armed on expiry; elsewhere `team_run {id, wait_seconds: 50}`, repeated | a background run under the host's Monitor tool, or `timeout 240 sh -c "until <done>; do sleep 15; done"` (on cmd.exe or PowerShell, the same loop in `node -e`), repeated | same as host | same as host |
+| wait | On Claude Code, Monitor (load it first: ToolSearch `select:Monitor`) the Wake line team_ask returns, as given with its `--hub`, with `--timeout 0` appended, `timeout_ms` 1800000, re-armed on expiry; elsewhere `team_run {id, wait_seconds: 50}`, repeated | a background run under the host's Monitor tool (ToolSearch `select:Monitor` first; if absent, `run_in_background`), or `timeout 240 sh -c "until <done>; do sleep 15; done"` (on cmd.exe or PowerShell, the same loop in `node -e`), repeated | same as host | same as host |
 | remember | `note` | bench `notes/` | bench `notes/` | bench `notes/` |
-| budget | `timeout_minutes` on `team_ask` | stop condition in the brief, unenforced | same | same |
+| budget | `timeout_minutes` on `team_ask` | stop condition in the brief, and `timeout` on heavy commands (Host budget) | same | same |
 | look back | session logs | session logs | session logs | session logs |
 | other machine | not available (a packet the user carries) | not available | not available | not available |
 
+## Tool reach
+
+Before a dispatch, check the card's tools against its row: web (WebFetch, WebSearch), gh and curl, Bash, commits, deferred tools. A missing tool means pick another row, or do that part in the lead.
+
+| Dispatch | Web | gh, curl | Bash | Commit | Deferred tools |
+|---|---|---|---|---|---|
+| hub claude, read | allowed up front [untested] | view, list, api, curl | read-only commands only | no | ToolSearch `select:<name>` first [assumed] |
+| hub claude, write | yes, from `docs/permissions.json` | yes | allowlist only, unless bypass | yes | same |
+| hub codex | none: the read-only sandbox has no network [assumed] | no in read mode | yes | write mode only | none |
+| hub opencode | [untested] | [untested] | write mode only [assumed] | write mode only | [untested] |
+| host subagent (Agent tool) | only what the lead's settings allow; agent frontmatter doesn't grant it [reported] | same | same | same | ToolSearch first |
+| Herdr or host claude session | the session's own settings [assumed] | same | same | yes | ToolSearch first |
+
+Confirm a named MCP tool against the tool list, never from memory. A schema error or hook timeout: see the file `safe-ops.md` in this skill.
+
 ## Models
 
-Always set the model when you start a helper. Never inherit the lead's. At host on Claude Code, start the role's plugin agent, which pins model, effort and tools. Through `team_ask`, Herdr or any other subagent tool, pass `model` (or `--model`) from this table.
+Never let a helper inherit the lead's model. At host on Claude Code, start the role's plugin agent and pass no model: its frontmatter pins model, effort and tools, and a passed model overrides it. Through `team_ask`, Herdr or a non-plugin subagent, pass `model` (or `--model`) from this table. Re-checks go to `dami:checker`, and fix-ups of 2 files or fewer to a Sonnet worker.
 
 | Role | Model | Agent at host |
 |---|---|---|
@@ -72,7 +87,8 @@ Plan around these.
 
 | Limit | Value | Consequence |
 |---|---|---|
-| Active runs | 3 | Caps a wave or race at 3 at once. A refusal means wait with `team_run`, not fail |
+| Active runs | 3, or `DAMI_MAX_PARALLEL` if lower | Caps a wave or race at once. A refusal means wait with `team_run`, not fail |
+| Host load | A local run needs 1 GB free and a 1-minute load under 1.5 per core | `Host busy` means wait with `team_run`, not fail. `DAMI_HOST_CHECK=0` turns it off |
 | Runs started | 24 per 10 minutes | A loop brake. When hit, stop and tell the user. Never route around it through another level |
 | Run reply | Clipped to the last 20,000 characters | End the final message with the report. Long output goes in a file in the worktree |
 | Inbox copy of a reply | First 3,500 characters | A report under 3,500 arrives whole. Read anything longer with `team_run` |
@@ -93,6 +109,23 @@ How runs behave:
 - `host` on `team_ask` runs the agent on a remote machine that `team_host list` shows. It gets your working folder as it is now, uncommitted edits and new files included, on its own worktree there. A write run commits there, and the hub fetches that commit back as the run's branch. Send heavy or long cards there to keep this machine free. A remote run never sees this machine's files outside the repo.
 - `team_host {action: remote_control, name, control: start}` runs Claude Remote Control on a host, on this repo's copy there, so the user can drive sessions on it from claude.ai/code or the phone. Starting it needs the user's OK.
 - Any MCP client can read the skills through the `skills` tool, even one with no copy of them.
+
+## Host budget
+
+At host or herdr, nothing caps parallel work but you. A 4-core 8 GB machine running three builds at once gets OOM kills.
+
+| Rule | Value |
+|---|---|
+| Parallel heavy jobs (builds, full test suites, OCR) | max(1, cores / 2) |
+| Free memory per worker | 1.5 GB, checked with `free -m` before a dispatch |
+| Heavy command | under `timeout` with the card's budget |
+| Project lock | `flock -w 600`, never an unbounded `flock` |
+| Before a heavy run | commit WIP, so a reboot loses nothing |
+| Free disk | 5 GB on the volume holding /tmp, checked with `df -h /tmp` before a dispatch and a heavy run. Below it, remove finished worktrees and caches, then wait |
+| Heavy-job memory | 1.5 GB per worker covers edits and tests. A build, VM or QEMU run budgets 3 GB, and an image is never read whole into memory |
+| Caches | one shared cargo target and zig cache per host. A private target dir goes when its card lands |
+
+Hub runs start with `OMP_THREAD_LIMIT=1`, `OMP_NUM_THREADS=1`, `MAKEFLAGS=-j2`, `CARGO_TARGET_DIR=~/.cache/dami/cargo-target` and `ZIG_GLOBAL_CACHE_DIR=~/.cache/dami/zig` unless set, and refuse to start under 5 GB free in /tmp (`DAMI_MIN_DISK_GB` changes it). Give host workers the same in their packet.
 
 ## Check ladder
 

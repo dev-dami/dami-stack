@@ -6,6 +6,8 @@ const os = require('os');
 const path = require('path');
 const { hubPath, teamId } = require('../mcp/store');
 
+const CLAIM_MAX_AGE = 2 * 3600000;
+
 // A run marked running counts as alive only while its timeout has not passed (plus 5
 // minutes for a remote run's upload and cleanup) and, when its pid is known, that process
 // still exists. A worker killed by a reboot leaves its run marked running for good; this
@@ -36,9 +38,12 @@ function teamCounts(dir) {
     if (counts.running || counts.landed || counts.blocked) return counts;
   } catch { /* no hub state */ }
   try {
-    const board = fs.readFileSync(path.join(os.homedir(), '.dami', 'bench', id, 'board.md'), 'utf8');
+    const file = path.join(os.homedir(), '.dami', 'bench', id, 'board.md');
+    const board = fs.readFileSync(file, 'utf8');
     const count = (re) => (board.match(re) || []).length;
-    const counts = { running: count(/\[claimed/g), landed: count(/\[done\]/g), blocked: count(/\[blocked\]/g), oldest: null };
+    // A board untouched for 2 hours holds stale claims, not running work.
+    const fresh = Date.now() - fs.statSync(file).mtimeMs < CLAIM_MAX_AGE;
+    const counts = { running: fresh ? count(/\[claimed/g) : 0, landed: count(/\[done\]/g), blocked: count(/\[blocked\]/g), oldest: null };
     if (counts.running || counts.landed || counts.blocked) return counts;
   } catch { /* no bench board */ }
   return null;

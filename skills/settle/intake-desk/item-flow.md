@@ -45,6 +45,8 @@ Pass the item to a scout by reference. If its text must travel in the packet, ma
 
 Show the text and take OK on it first. When an outcome both comments and closes, comment first.
 
+If `gh issue edit` or `gh pr edit` fails with "Projects (classic) is being deprecated", don't retry it. Send the same edit through REST, body from a file: `gh api -X PATCH repos/<o>/<r>/issues/<n> -F body=@<file>` (pull requests: `pulls/<n>`; add `-f title=...` as needed).
+
 ## Resuming
 
 Read your prior notes on the item and check for answers before anything else. If the reporter answered, it returns to Evaluating.

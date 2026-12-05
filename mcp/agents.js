@@ -1,6 +1,7 @@
 // How to start each agent CLI headless, with the prompt on stdin so that no shell
 // ever interprets message text.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const KINDS = ['claude', 'codex', 'opencode'];
@@ -27,10 +28,54 @@ function modelArgs(run) {
   return model ? ['--model', model] : [];
 }
 
+// Headless claude write runs can't answer a permission prompt, so the git and test
+// commands a worker needs, and the stack's recommended allowlist (docs/permissions.json),
+// are allowed up front. As root Claude Code refuses bypassPermissions [reported], so a root
+// host, or a local run as root, uses auto mode. run.permissionMode or
+// DAMI_CLAUDE_PERMISSION_MODE overrides. Under autopilot an isolated non-root run (its own
+// worktree branch, or a remote host) skips prompts entirely. Autopilot is DAMI_AUTOPILOT=1,
+// or `autopilot: on` / `asks: never` in ~/.dami/prefs.md. A G6 standing grant (`ok: ...
+// unattended`) only lets agents start; it is not autopilot and keeps acceptEdits.
+const RECOMMENDED = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'docs', 'permissions.json'), 'utf8')).allow; } catch { return []; }
+})();
+const CLAUDE_WRITE_TOOLS = [...new Set([...['git add', 'git commit', 'git checkout', 'git switch', 'git merge', 'git rebase', 'git status', 'git diff', 'git log', 'node', 'npm test', 'npm run', 'npx', 'pnpm', 'yarn', 'bun', 'cargo', 'go test', 'pytest']
+  .map((cmd) => `Bash(${cmd}:*)`), ...RECOMMENDED])].join(',');
+function autopilot() {
+  if (process.env.DAMI_AUTOPILOT === '1') return true;
+  try {
+    return /^(autopilot:\s*on|asks:\s*never)\b/im.test(fs.readFileSync(path.join(os.homedir(), '.dami', 'prefs.md'), 'utf8'));
+  } catch { return false; }
+}
+
+const PERMISSION_MODE = /^(acceptEdits|auto|bypassPermissions|default|plan|dontAsk)$/;
+
+function claudeWriteArgs(run) {
+  const asRoot = typeof run.asRoot === 'boolean' ? run.asRoot : !run.host && Boolean(process.getuid && process.getuid() === 0);
+  const chosen = [run.permissionMode, process.env.DAMI_CLAUDE_PERMISSION_MODE].find((m) => m && PERMISSION_MODE.test(m));
+  let mode = chosen || (asRoot ? 'auto' : 'acceptEdits');
+  if (!chosen && !asRoot && autopilot() && (run.isolate || run.branch)) mode = 'bypassPermissions';
+  if (mode === 'bypassPermissions') return ['--permission-mode', mode];
+  return ['--permission-mode', mode, '--allowedTools', CLAUDE_WRITE_TOOLS];
+}
+
+// Headless claude read runs get read, search and web tools up front, and no edit tools: a
+// plain `claude -p` has no grant for WebFetch, WebSearch or gh, and nothing can answer the
+// prompt [observed]. Codex read-only has no network, so web work goes to a claude run.
+const CLAUDE_READ_TOOLS = ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch',
+  ...['git log', 'git diff', 'git status', 'git show', 'gh issue view', 'gh issue list', 'gh pr view', 'gh pr list', 'gh pr diff',
+    'gh api', 'curl', 'ls', 'cat', 'grep', 'rg', 'find', 'head', 'tail', 'wc'].map((cmd) => `Bash(${cmd}:*)`)].join(',');
+const EDIT_TOOLS = 'Edit,Write,NotebookEdit';
+
+function claudeReadArgs(run) {
+  const chosen = [run.permissionMode, process.env.DAMI_CLAUDE_PERMISSION_MODE].find((m) => m && PERMISSION_MODE.test(m));
+  return ['--permission-mode', chosen || 'dontAsk', '--allowedTools', CLAUDE_READ_TOOLS, '--disallowedTools', EDIT_TOOLS];
+}
+
 function command(run, outFile) {
   const write = run.mode === 'write';
   if (run.kind === 'claude') {
-    return { args: ['-p', '--output-format', 'text', ...(write ? ['--permission-mode', 'acceptEdits'] : []), ...modelArgs(run)] };
+    return { args: ['-p', '--output-format', 'text', ...(write ? claudeWriteArgs(run) : claudeReadArgs(run)), ...modelArgs(run)] };
   }
   if (run.kind === 'codex') {
     return {
@@ -41,4 +86,15 @@ function command(run, outFile) {
   return { args: ['run', ...(write ? ['--auto'] : []), ...modelArgs(run)] };
 }
 
-module.exports = { KINDS, command, which };
+// Parallel runs share this machine's cores, so OCR, OpenMP and make start single- or
+// two-threaded unless the caller already chose. Worktrees share one cargo target and zig
+// cache per host instead of each filling the disk with a private copy; cargo's build lock
+// then serialises them, so the Host budget project lock still applies.
+const THREAD_LIMITS = { OMP_THREAD_LIMIT: '1', OMP_NUM_THREADS: '1', MAKEFLAGS: '-j2' };
+const sharedCaches = () => ({
+  CARGO_TARGET_DIR: path.join(os.homedir(), '.cache', 'dami', 'cargo-target'),
+  ZIG_GLOBAL_CACHE_DIR: path.join(os.homedir(), '.cache', 'dami', 'zig'),
+});
+const threadLimits = (env) => ({ ...THREAD_LIMITS, ...sharedCaches(), ...env });
+
+module.exports = { KINDS, command, threadLimits, which };

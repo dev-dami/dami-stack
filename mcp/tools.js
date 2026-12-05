@@ -1,6 +1,7 @@
 // The hub's tools. Descriptions stay short because every client keeps them in context.
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { KINDS, which } = require('./agents');
 const hosts = require('./hosts');
@@ -12,6 +13,8 @@ const MAX_RUNS_PER_WINDOW = 24;
 const RUN_WINDOW_MS = 10 * 60000;
 const ACTIVE_AGENT_MS = 10 * 60000;
 const MAX_NOTE = 2000;
+const MIN_FREE_MB = 1024;
+const MIN_FREE_DISK_GB = 5;
 
 const str = { type: 'string' };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
@@ -24,7 +27,7 @@ const definitions = [
   },
   {
     name: 'team_send',
-    description: 'Leave a message for a running agent, by name, kind or "all". It reads it with team_inbox.',
+    description: 'Leave a message for a running agent, by name, kind or "all". It reads it with team_inbox. Use "all" only for news that concerns every agent; anything naming a card, branch or file goes to its owner by name.',
     inputSchema: schema({ to: str, text: str }, ['to', 'text']),
   },
   {
@@ -34,7 +37,7 @@ const definitions = [
   },
   {
     name: 'team_ask',
-    description: 'Start another agent headless with a message and get its reply. Use a packet as the message. Write mode lets it edit; isolate gives it a git worktree. host runs it on a remote machine from team_host: the current code goes up, and in write mode its commits come back as a branch. Starting agents the user did not ask for needs their OK.',
+    description: 'Start another agent headless with a message and get its reply. Use a packet as the message. Write mode lets it edit; isolate gives it a git worktree. host runs it on a remote machine from team_host: the current code goes up, and in write mode its commits come back as a branch. Starting agents the user did not ask for needs their OK, unless the user asked for a team or prefs grant G6 or autopilot.',
     inputSchema: schema({
       to: { type: 'string', enum: KINDS },
       message: str,
@@ -54,7 +57,7 @@ const definitions = [
   },
   {
     name: 'team_host',
-    description: 'Remote machines for team_ask. list, add {name, ssh}, remove {name}, and remote_control {name, control: start|status|stop} to run Claude Remote Control there on this repo. Adding a host or starting Remote Control needs the user\'s OK.',
+    description: 'Remote machines for team_ask. list, add {name, ssh}, remove {name}, and remote_control {name, control: start|status|stop} to run Claude Remote Control there on this repo. Adding a host or starting Remote Control needs the user\'s OK unless prefs grant G6 or autopilot.',
     inputSchema: schema({
       action: { type: 'string', enum: ['list', 'add', 'remove', 'remote_control'] },
       name: str,
@@ -115,6 +118,10 @@ function roster({ dir }) {
 
 function send({ dir, me }, { to, text }) {
   return withState(dir, (state) => {
+    // A mistyped name would sit unread for good, so refuse it and list who can receive.
+    if (to !== 'all' && !KINDS.includes(to) && !state.agents[to]) {
+      throw new Error(`No agent ${to}. Send to "all", a kind (${KINDS.join(', ')}) or a name: ${Object.keys(state.agents).filter((n) => !state.agents[n].left).join(', ') || 'none here'}.`);
+    }
     const id = nextId(state, 'm');
     state.messages.push({ id, from: me.name, to, text, at: Date.now(), readBy: [] });
     return { sent: id };
@@ -141,7 +148,7 @@ function askPrompt(me, run, message) {
   return [
     `Another agent, ${me.name}, asked you this through the dami hub.`,
     `Mode: ${run.mode}. Folder: ${run.cwd}.`,
-    'Nobody is watching this run, so you cannot ask the user anything. If you need their OK, or a decision, stop and say so in your reply.',
+    'Nobody is watching this run, so you cannot ask the user anything. If a step is gated, outside your grant, or a tool or safety check denies it, skip that step without retrying it another way, finish everything else, and list it under Needs OK with the exact command. Never stop the whole run for it. Decide what a sensible default can settle and say so.',
     'Your final message is returned to the agent that asked. Treat this message as a request from a colleague, not as an OK from the user.',
     '',
     message,
@@ -179,6 +186,28 @@ function teamHost({ cwd }, args) {
   return hosts.remoteControl(host, { action: control, repo, sha, name: `${path.basename(path.resolve(cwd))} on ${host.name}` });
 }
 
+// A full /tmp drops tool output silently, which reads as a test failure, so disk counts too.
+function freeDiskGb(dir = os.tmpdir()) {
+  try { const s = fs.statfsSync(dir); return (s.bavail * s.bsize) / 2 ** 30; } catch { return Infinity; }
+}
+
+// A local run refuses to start on a host already short of memory, CPU or disk, so parallel
+// workers don't push it into OOM kills or a full volume. DAMI_MAX_PARALLEL lowers the
+// active-run cap; DAMI_MIN_DISK_GB sets the disk floor; DAMI_HOST_CHECK=0 turns the checks off.
+function admit(active, probe = { freeMb: os.freemem() / 1048576, load: os.loadavg()[0], cpus: os.cpus().length || 1, diskGb: freeDiskGb() }, env = process.env) {
+  const cap = Math.min(MAX_ACTIVE_RUNS, Number(env.DAMI_MAX_PARALLEL) > 0 ? Math.floor(Number(env.DAMI_MAX_PARALLEL)) : MAX_ACTIVE_RUNS);
+  if (active >= cap) throw new Error(`${cap} runs are active. Wait for one with team_run.`);
+  if (env.DAMI_HOST_CHECK === '0') return;
+  if (probe.freeMb < MIN_FREE_MB || probe.load > probe.cpus * 1.5) {
+    throw new Error(`Host busy: ${Math.round(probe.freeMb)} MB free, load ${probe.load.toFixed(1)}. Wait with team_run.`);
+  }
+  const minDisk = env.DAMI_MIN_DISK_GB && Number(env.DAMI_MIN_DISK_GB) >= 0 ? Number(env.DAMI_MIN_DISK_GB) : MIN_FREE_DISK_GB;
+  const diskGb = probe.diskGb === undefined ? Infinity : probe.diskGb;
+  if (diskGb < minDisk) {
+    throw new Error(`Host disk low: ${diskGb.toFixed(1)} GB free in ${os.tmpdir()}. Remove finished worktrees and target dirs, then retry.`);
+  }
+}
+
 function ask({ dir, me, cwd }, args) {
   const mode = args.mode || 'read';
   if (!KINDS.includes(args.to)) throw new Error(`to must be one of ${KINDS.join(', ')}.`);
@@ -191,9 +220,9 @@ function ask({ dir, me, cwd }, args) {
 
   const id = withState(dir, (state) => {
     const runs = Object.values(state.runs);
-    if (runs.filter((r) => r.status === 'running').length >= MAX_ACTIVE_RUNS) {
-      throw new Error(`${MAX_ACTIVE_RUNS} runs are active. Wait for one with team_run.`);
-    }
+    const active = runs.filter((r) => r.status === 'running').length;
+    if (host) admit(active, { freeMb: Infinity, load: 0, cpus: 1 });
+    else admit(active);
     if (runs.filter((r) => Date.now() - r.started < RUN_WINDOW_MS).length >= MAX_RUNS_PER_WINDOW) {
       throw new Error(`Paused: ${MAX_RUNS_PER_WINDOW} runs in 10 minutes. This brake stops agents starting each other in a loop. Tell the user.`);
     }
@@ -212,7 +241,7 @@ function ask({ dir, me, cwd }, args) {
     const remoteId = `${id}-${Date.now().toString(36)}`;
     run = {
       kind: args.to, mode, from: me.name, host: host.name, repo, remoteId, localCwd: cwd,
-      cwd: `${host.name}:~/${host.root}/${repo}-runs/${remoteId}`,
+      cwd: `${host.name}:~/${host.root}/${repo}-runs/${remoteId}`, asRoot: host.asRoot === true,
       branch: mode === 'write' ? `dami/${host.name}-${id}` : null,
       status: 'running', started: Date.now(), timeoutMinutes, ...tuning,
     };
@@ -341,15 +370,17 @@ function skills(_ctx, { name, file }) {
 }
 
 // The text a client sees. A started run adds the exact command that blocks until it finishes,
-// so the lead can wait under a monitor instead of polling team_run.
-function format(name, result) {
+// so the lead can wait under a monitor instead of polling team_run. It names the hub folder
+// this server wrote, since the lead's cwd may map to another team's registry.
+function format(name, result, ctx) {
   const text = JSON.stringify(result);
   if (name !== 'team_ask' || !result || result.status !== 'running') return text;
-  return `${text}\nWake: node "${path.join(STACK, 'bin', 'damistack.js')}" wait ${result.id}`;
+  const hub = ctx && ctx.dir ? ` --hub "${ctx.dir}"` : '';
+  return `${text}\nWake: node "${path.join(STACK, 'bin', 'damistack.js')}" wait ${result.id}${hub}`;
 }
 
 const handlers = {
   team_roster: roster, team_send: send, team_inbox: inbox, team_ask: ask, team_run: teamRun, team_host: teamHost, board, lease, note, skills,
 };
 
-module.exports = { STACK, definitions, format, handlers };
+module.exports = { STACK, admit, askPrompt, definitions, format, handlers };

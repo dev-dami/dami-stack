@@ -21,6 +21,28 @@ test('prefs past the limit keep whole lines only', () => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('the injected map tells the lead never to ask or retry a denied call', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-map-'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, DAMI_RUN: '' };
+  const out = spawnSync(process.execPath, [HOOK], { env, encoding: 'utf8' }).stdout;
+  assert.ok(out.includes('never call AskUserQuestion'));
+  assert.ok(out.includes('never retry the identical denied call'));
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('an attribution: line in prefs, and the map rules on attribution, bot review and visuals, reach the lead', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-attr-'));
+  fs.mkdirSync(path.join(home, '.dami'));
+  fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), 'autopilot: on\nattribution: none\n');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, DAMI_RUN: '' };
+  const out = spawnSync(process.execPath, [HOOK], { env, encoding: 'utf8' }).stdout;
+  assert.match(out, /^attribution: none$/m);
+  assert.ok(out.includes("the host's reminder verbatim unless prefs have `attribution:`"));
+  assert.ok(out.includes('bot review on head only with `--bot-wait`'));
+  assert.ok(out.includes('the lead never self-grades a visual'));
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 const CHECKPOINT = path.join(__dirname, '..', 'bin', 'checkpoint.js');
 const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 

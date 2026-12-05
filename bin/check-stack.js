@@ -86,9 +86,9 @@ for (const name of commandNames) {
 const mapFile = 'skills/ground/house-rules/routing-map.md';
 if (!fs.existsSync(abs(mapFile))) fail(mapFile, 'missing');
 else {
-  if (fs.statSync(abs(mapFile)).size >= 2700) fail(mapFile, 'must be under 2,700 bytes');
+  if (fs.statSync(abs(mapFile)).size >= 3800) fail(mapFile, 'must be under 3,800 bytes');
   const map = fs.readFileSync(abs(mapFile), 'utf8');
-  for (const must of ['4 minutes', 'Needs you']) if (!map.includes(must)) fail(mapFile, `lost the rule naming "${must}"`);
+  for (const must of ['4 minutes', 'Needs you', 'never call AskUserQuestion', 'never retry the identical denied call']) if (!map.includes(must)) fail(mapFile, `lost the rule naming "${must}"`);
 }
 
 // Standing OKs exist, and merge stays out of them.
@@ -96,11 +96,60 @@ const gatesFile = 'skills/ground/house-rules/gates.md';
 const gates = fs.existsSync(abs(gatesFile)) ? fs.readFileSync(abs(gatesFile), 'utf8') : '';
 if (!gates.includes('## Standing OK')) fail(gatesFile, 'lacks the ## Standing OK section');
 else if (!/Merge[^.\n]*can't be standing/.test(gates.split('## Standing OK')[1])) fail(gatesFile, "Standing OK doesn't say merge can't be standing");
+if (!gates.includes('## Autopilot')) fail(gatesFile, 'lacks the ## Autopilot section');
+const houseFile = 'skills/ground/house-rules/SKILL.md';
+const prefsList = ((fs.existsSync(abs(houseFile)) ? fs.readFileSync(abs(houseFile), 'utf8') : '').split(/^## Prefs$/m)[1] || '').split(/^## /m)[0];
+if (!prefsList.includes('`autopilot:')) fail(houseFile, 'Prefs list lacks the `autopilot:` line');
+
+// Round caps end in a lead decision, never in handing the retry back to the user.
+const HAND_BACK = /leave the retry to them|work goes to the user|Then go to the user/;
+for (const file of fs.existsSync(abs('skills')) ? walk('skills') : []) {
+  if (HAND_BACK.test(fs.readFileSync(abs(file), 'utf8'))) fail(file, 'hands a round cap back to the user; use the round rule in crew-lead');
+}
 
 // The worker card that the MCP server sends Claude subagents and hub runs.
 const workerFile = 'skills/ground/house-rules/worker.md';
 if (!fs.existsSync(abs(workerFile))) fail(workerFile, 'missing');
-else if (fs.statSync(abs(workerFile)).size >= 1500) fail(workerFile, 'must be under 1,500 bytes');
+else {
+  if (fs.statSync(abs(workerFile)).size >= 1800) fail(workerFile, 'must be under 1,800 bytes');
+  const card = fs.readFileSync(abs(workerFile), 'utf8');
+  if (!card.includes('safe-ops.md')) fail(workerFile, 'lost the pointer to safe-ops.md');
+  if (!card.includes('one plain git command')) fail(workerFile, 'lost the worktree rule naming "one plain git command"');
+  if (!card.includes('SubagentHandback')) fail(workerFile, 'lost the delivery rule naming SubagentHandback');
+  if (!card.includes('one background job')) fail(workerFile, 'lost the wait rule naming "one background job"');
+  // Monitor is deferred on Claude Code: a call before ToolSearch loads it fails on schema.
+  if (!card.includes('select:Monitor') || !card.includes('run_in_background')) fail(workerFile, 'lost the Monitor load step naming "select:Monitor" and "run_in_background"');
+  // A full /tmp drops output silently and a killed job leaves no file; neither is a test failure.
+  if (!card.includes('Dead PID') || !card.includes('df -h /tmp')) fail(workerFile, 'lost the killed-job rule naming "Dead PID" or the disk rule naming "df -h /tmp"');
+  // Shell edits followed by Edit trip read-before-edit.
+  if (!card.includes('Edit tool')) fail(workerFile, 'lost the multi-line edit rule naming "Edit tool"');
+}
+// The lead checks a card's tools against the dispatch it picks, before dispatching.
+const reachFile = 'skills/ground/house-rules/levels.md';
+if (!/^## Tool reach$/m.test(fs.existsSync(abs(reachFile)) ? fs.readFileSync(abs(reachFile), 'utf8') : '')) fail(reachFile, 'lacks the ## Tool reach section');
+// Parallel workers fill the disk as well as RAM: the Host budget keeps a disk floor and a cache rule.
+const hostBudget = ((fs.existsSync(abs(reachFile)) ? fs.readFileSync(abs(reachFile), 'utf8') : '').split(/^## Host budget$/m)[1] || '').split(/^## /m)[0];
+for (const row of ['| Free disk |', '| Caches |']) if (!hostBudget.includes(row)) fail(reachFile, `Host budget lost the "${row}" row`);
+const crewFile = 'skills/crew/crew-lead/SKILL.md';
+if (fs.existsSync(abs(crewFile)) && !fs.readFileSync(abs(crewFile), 'utf8').includes('Tools needed')) fail(crewFile, 'lost the `Tools needed:` packet line');
+// Every role agent names its return path, so none ends on plain text or a file.
+for (const file of agentFiles) if (!fs.readFileSync(abs(file), 'utf8').includes('SubagentHandback')) fail(file, 'lacks the SubagentHandback return line');
+// A worktree guard's shape refusal is not a safety denial; workers resend it as plain calls.
+const safeOpsFile = 'skills/ground/house-rules/safe-ops.md';
+if (!fs.existsSync(abs(safeOpsFile))) fail(safeOpsFile, 'missing');
+else if (!fs.readFileSync(abs(safeOpsFile), 'utf8').includes('too complex to verify')) fail(safeOpsFile, 'lost the "too complex to verify" refusal rule');
+// A worker's base check is one plain reset, never a rebase chain.
+const batonFile = 'skills/crew/baton-pass/SKILL.md';
+if (fs.existsSync(abs(batonFile)) && !fs.readFileSync(abs(batonFile), 'utf8').includes('git reset --hard')) fail(batonFile, 'lost the single `git reset --hard <sha>` base step');
+// Host and toolchain facts travel in the packet, so workers don't rediscover them by trial.
+const artifactsFile = 'skills/ground/house-rules/artifacts.md';
+if (fs.existsSync(abs(artifactsFile)) && !/^## Env /m.test(fs.readFileSync(abs(artifactsFile), 'utf8'))) fail(artifactsFile, 'the packet shape lost its ## Env section');
+if (fs.existsSync(abs(batonFile)) && !fs.readFileSync(abs(batonFile), 'utf8').includes('`Env`')) fail(batonFile, 'lost the step that fills `Env`');
+// `gh pr edit` and `gh issue edit` fail on the Projects (classic) GraphQL error; REST still works.
+for (const file of ['skills/prove/merge-case/follow-through.md', 'skills/settle/intake-desk/item-flow.md']) {
+  const text = fs.existsSync(abs(file)) ? fs.readFileSync(abs(file), 'utf8') : '';
+  if (!text.includes('Projects (classic)') || !text.includes('gh api -X PATCH')) fail(file, 'lost the `gh api -X PATCH` fallback for "Projects (classic)"');
+}
 
 // Every plugin hook runs a script that exists, under a timeout, so none can hang a session.
 const hooksFile = 'hooks/hooks.json';
@@ -110,6 +159,11 @@ for (const hook of hookGroups.flatMap((group) => group.hooks || [])) {
   if (!script || !fs.existsSync(abs(script))) fail(hooksFile, `"${hook.command}" names no script in the repo`);
   if (!(hook.timeout > 0 && hook.timeout <= 10)) fail(hooksFile, `"${hook.command}" needs a timeout of 10 seconds or less`);
 }
+// Subagents get the worker card at start and the context-cap nudge after tool calls.
+const hookEvents = fs.existsSync(abs(hooksFile)) ? JSON.parse(fs.readFileSync(abs(hooksFile), 'utf8')).hooks || {} : {};
+const runs = (event, script) => (hookEvents[event] || []).some((group) => (group.hooks || []).some((hook) => (hook.command || '').includes(script)));
+if (!runs('SubagentStart', 'bin/subagent-context.js')) fail(hooksFile, 'SubagentStart lacks bin/subagent-context.js');
+if (!runs('PostToolUse', 'bin/context-cap.js')) fail(hooksFile, 'PostToolUse lacks bin/context-cap.js');
 
 // Reference forms. The artifact header key "dami: card" has a space after the colon and stays legal.
 const skillFiles = fs.existsSync(abs('skills')) ? walk('skills') : [];

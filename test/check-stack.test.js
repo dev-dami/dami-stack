@@ -82,3 +82,120 @@ test('a prefixed skill name in a skill file still fails, while agent names pass'
   assert.match(r.stderr, /prefixed command or skill name: dami:finish-line/);
   assert.doesNotMatch(r.stderr, /dami:scout|dami:worker/);
 });
+
+test('gates.md without the Autopilot section, or Prefs without autopilot:, fails', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/ground/house-rules/gates.md', /^## Autopilot$/m, '## Self-driving');
+    rewrite(dir, 'skills/ground/house-rules/SKILL.md', /^- `autopilot:.*\n/m, '');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /gates\.md: lacks the ## Autopilot section/);
+  assert.match(r.stderr, /SKILL\.md: Prefs list lacks the `autopilot:` line/);
+});
+
+test('a round cap that hands the retry back to the user fails', () => {
+  const r = checkWith((dir) => fs.appendFileSync(path.join(dir, 'skills/prove/finish-line/SKILL.md'), '\nAfter two rounds, show the notes and leave the retry to them.\n'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /finish-line\/SKILL\.md: hands a round cap back to the user/);
+});
+
+test('a routing map that drops the never-ask rule fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/routing-map.md', /never call AskUserQuestion/, 'avoid questions'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /routing-map\.md: lost the rule naming "never call AskUserQuestion"/);
+});
+
+test('a worker card that drops the plain-git worktree rule fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', /one plain git command/, 'plain git'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the worktree rule naming "one plain git command"/);
+});
+
+test('safe-ops that drops the "too complex to verify" rule fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/safe-ops.md', /too complex to verify/, 'refused'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /safe-ops\.md: lost the "too complex to verify" refusal rule/);
+});
+
+test('baton-pass that drops the single reset base step fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/crew/baton-pass/SKILL.md', /git reset --hard/g, 'git rebase'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /baton-pass\/SKILL\.md: lost the single `git reset --hard <sha>` base step/);
+});
+
+test('a worker card that drops the safe-ops pointer fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', / \(`safe-ops\.md`\)/, ''));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the pointer to safe-ops\.md/);
+});
+
+test('a worker card that drops SubagentHandback or the one-job wait rule fails', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/ground/house-rules/worker.md', /SubagentHandback/g, 'the hand-back tool');
+    rewrite(dir, 'skills/ground/house-rules/worker.md', /one background job/, 'background jobs');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the delivery rule naming SubagentHandback/);
+  assert.match(r.stderr, /worker\.md: lost the wait rule naming "one background job"/);
+});
+
+test('each role agent names SubagentHandback', () => {
+  const r = checkWith((dir) => rewrite(dir, 'agents/scout.md', /^Return only through SubagentHandback.*\n/m, ''));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /agents\/scout\.md: lacks the SubagentHandback return line/);
+});
+
+test('hooks.json without the SubagentStart or context-cap hooks fails', () => {
+  const r = checkWith((dir) => {
+    const file = path.join(dir, 'hooks', 'hooks.json');
+    const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete json.hooks.SubagentStart;
+    delete json.hooks.PostToolUse;
+    fs.writeFileSync(file, JSON.stringify(json));
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /SubagentStart lacks bin\/subagent-context\.js/);
+  assert.match(r.stderr, /PostToolUse lacks bin\/context-cap\.js/);
+});
+
+test('a worker card that drops the Monitor load step fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', /select:Monitor/, 'Monitor'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the Monitor load step/);
+});
+
+test('levels without Tool reach, or crew-lead without Tools needed, fails', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/ground/house-rules/levels.md', /^## Tool reach$/m, '## Tools');
+    rewrite(dir, 'skills/crew/crew-lead/SKILL.md', /Tools needed/, 'Tools');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /levels\.md: lacks the ## Tool reach section/);
+  assert.match(r.stderr, /crew-lead\/SKILL\.md: lost the `Tools needed:` packet line/);
+});
+
+test('a worker card that drops the Edit-tool rule fails', () => {
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/worker.md', /Edit tool/, 'sed'));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /worker\.md: lost the multi-line edit rule naming "Edit tool"/);
+});
+
+test('a packet shape or baton-pass that drops the Env section fails', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/ground/house-rules/artifacts.md', /^## Env .*$/m, '');
+    rewrite(dir, 'skills/crew/baton-pass/SKILL.md', /`Env`/g, 'the environment');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /artifacts\.md: the packet shape lost its ## Env section/);
+  assert.match(r.stderr, /baton-pass\/SKILL\.md: lost the step that fills `Env`/);
+});
+
+test('PR and issue edit steps that drop the REST fallback fail', () => {
+  const r = checkWith((dir) => {
+    rewrite(dir, 'skills/prove/merge-case/follow-through.md', /gh api -X PATCH/, 'gh api');
+    rewrite(dir, 'skills/settle/intake-desk/item-flow.md', /Projects \(classic\)/, 'Projects');
+  });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /follow-through\.md: lost the `gh api -X PATCH` fallback for "Projects \(classic\)"/);
+  assert.match(r.stderr, /item-flow\.md: lost the `gh api -X PATCH` fallback for "Projects \(classic\)"/);
+});

@@ -3,7 +3,7 @@
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { command, which } = require('./agents');
+const { command, threadLimits, which } = require('./agents');
 const hosts = require('./hosts');
 const { nextId, withState } = require('./store');
 
@@ -35,7 +35,7 @@ function main() {
 
   // The asking session's identity must not leak into the new agent: a child-session marker
   // turns off its transcript, and a session id or messaging pipe would point at the wrong session.
-  const env = { ...process.env, DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id };
+  const env = { ...threadLimits(process.env), DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id };
   const inherited = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(CHILD_SESSION|SESSION_|HOST_|MESSAGING_|ENTRYPOINT|TERMINAL_MCP_TOOLS|DESKTOP_)|CLAUDE_AGENT_SDK_)/;
   Object.keys(env).filter((key) => inherited.test(key)).forEach((key) => { delete env[key]; });
   const child = spawn(script ? quote(file) : file, script ? args.map(quote) : args, {

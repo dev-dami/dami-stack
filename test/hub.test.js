@@ -18,6 +18,7 @@ process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
   if (input.includes('please crash')) { console.error('boom'); process.exit(3); }
   if (input.includes('please hang')) { setTimeout(() => {}, 60000); return; }
+  if (input.includes('show env')) { console.log('env: ' + [process.env.OMP_THREAD_LIMIT, process.env.MAKEFLAGS].join(' ')); return; }
   if (input.includes('show args')) { console.log('args: ' + process.argv.slice(2).join(' ')); return; }
   console.log('fake reply to: ' + input.split('\\n').pop());
 });`);
@@ -28,7 +29,7 @@ function connect(clientName, cwd = tmp, extraEnv = {}) {
   const child = spawn(process.execPath, [SERVER], {
     env: {
       ...process.env, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_HUB_CWD: cwd, DAMI_AGENT: '', DAMI_CLI_CODEX: fakeCli,
-      DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), ...extraEnv,
+      DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), DAMI_HOST_CHECK: '0', ...extraEnv,
     },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
@@ -66,11 +67,138 @@ test('a client joins and receives the routing map', async () => {
   a.close();
 });
 
-test('Claude Code gets the short worker card, not the routing map', async () => {
-  const a = connect('claude-code');
+test('a Claude Code hub run gets the short worker card, not the routing map', async () => {
+  const a = connect('claude-code', tmp, { DAMI_RUN: 'r9' });
   const { result } = await a.ready;
   assert.doesNotMatch(result.instructions, /## Routes/);
   assert.match(result.instructions, /For an agent a lead started\./);
+  a.close();
+});
+
+test('a Claude Code lead gets neither the worker card nor the map', async () => {
+  const a = connect('claude-code', tmp, { DAMI_RUN: '' });
+  const { result } = await a.ready;
+  assert.doesNotMatch(result.instructions, /worker card|Never ask a person/);
+  assert.doesNotMatch(result.instructions, /## Routes/);
+  assert.match(result.instructions, /dami hub/);
+  a.close();
+});
+
+test('team_ask lets a team the user asked for start, and a denied step never stops a run', () => {
+  const { askPrompt, definitions } = require('../mcp/tools');
+  const ask = definitions.find((d) => d.name === 'team_ask');
+  assert.match(ask.description, /unless the user asked for a team or prefs grant G6/);
+  const prompt = askPrompt({ name: 'lead' }, { mode: 'write', cwd: '/w' }, 'hi');
+  assert.match(prompt, /a tool or safety check denies it, skip that step without retrying it another way/);
+  assert.match(prompt, /Never stop the whole run/);
+});
+
+test('claude write runs allow git and tests up front, and bypass prompts only isolated under autopilot', () => {
+  const { command } = require('../mcp/agents');
+  const saved = { auto: process.env.DAMI_AUTOPILOT, mode: process.env.DAMI_CLAUDE_PERMISSION_MODE, home: process.env.HOME };
+  process.env.HOME = path.join(tmp, 'no-prefs-home');
+  const mode = (args) => args[args.indexOf('--permission-mode') + 1];
+  try {
+    delete process.env.DAMI_AUTOPILOT;
+    delete process.env.DAMI_CLAUDE_PERMISSION_MODE;
+    const plain = command({ kind: 'claude', mode: 'write', asRoot: false }).args;
+    assert.ok(plain.includes('--allowedTools'));
+    assert.strictEqual(mode(plain), 'acceptEdits');
+    assert.match(plain[plain.indexOf('--allowedTools') + 1], /Bash\(git commit:\*\)/);
+    assert.match(plain[plain.indexOf('--allowedTools') + 1], /Bash\(gh pr comment:\*\)/);
+    // Read runs get web and read-only shell tools, never the edit tools.
+    const read = command({ kind: 'claude', mode: 'read' }).args;
+    assert.strictEqual(mode(read), 'dontAsk');
+    const readTools = read[read.indexOf('--allowedTools') + 1].split(',');
+    for (const tool of ['WebFetch', 'WebSearch', 'Bash(gh issue view:*)', 'Bash(curl:*)']) assert.ok(readTools.includes(tool), tool);
+    for (const tool of ['Edit', 'Write', 'Bash(git commit:*)']) assert.ok(!readTools.includes(tool), tool);
+    assert.match(read[read.indexOf('--disallowedTools') + 1], /\bEdit\b.*\bWrite\b/);
+    assert.strictEqual(mode(command({ kind: 'claude', mode: 'read', permissionMode: 'plan' }).args), 'plan');
+    assert.match(plain[plain.indexOf('--allowedTools') + 1], /\bWebFetch\b.*\bWebSearch\b/);
+    const root = command({ kind: 'claude', mode: 'write', host: 'vps', asRoot: true }).args;
+    assert.strictEqual(mode(root), 'auto');
+    assert.ok(root.includes('--allowedTools'));
+    process.env.DAMI_CLAUDE_PERMISSION_MODE = 'auto';
+    assert.strictEqual(mode(command({ kind: 'claude', mode: 'write', asRoot: false }).args), 'auto');
+    delete process.env.DAMI_CLAUDE_PERMISSION_MODE;
+    process.env.DAMI_AUTOPILOT = '1';
+    assert.ok(command({ kind: 'claude', mode: 'write', isolate: true, asRoot: false }).args.includes('bypassPermissions'));
+    assert.ok(command({ kind: 'claude', mode: 'write', branch: 'dami/r3', asRoot: false }).args.includes('bypassPermissions'));
+    assert.ok(!command({ kind: 'claude', mode: 'write', asRoot: false }).args.includes('bypassPermissions'));
+    assert.strictEqual(mode(command({ kind: 'claude', mode: 'write', isolate: true, asRoot: true }).args), 'auto');
+  } finally {
+    for (const [key, name] of [['auto', 'DAMI_AUTOPILOT'], ['mode', 'DAMI_CLAUDE_PERMISSION_MODE'], ['home', 'HOME']]) {
+      if (saved[key] === undefined) delete process.env[name]; else process.env[name] = saved[key];
+    }
+  }
+});
+
+test('only autopilot prefs bypass prompts; a G6 unattended grant keeps acceptEdits', () => {
+  const { command } = require('../mcp/agents');
+  const saved = { auto: process.env.DAMI_AUTOPILOT, mode: process.env.DAMI_CLAUDE_PERMISSION_MODE, home: process.env.HOME };
+  const home = path.join(tmp, 'prefs-home');
+  fs.mkdirSync(path.join(home, '.dami'), { recursive: true });
+  try {
+    delete process.env.DAMI_AUTOPILOT;
+    delete process.env.DAMI_CLAUDE_PERMISSION_MODE;
+    process.env.HOME = home;
+    for (const grant of ['ok: run agents, workers and workflows unattended\n', 'ok: G6 run agents unattended\n']) {
+      fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), grant);
+      const g6 = command({ kind: 'claude', mode: 'write', branch: 'dami/r4', asRoot: false }).args;
+      assert.ok(g6.includes('acceptEdits') && g6.includes('--allowedTools'), grant);
+    }
+    for (const pref of ['autopilot: on\n', 'asks: never\n']) {
+      fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), pref);
+      assert.ok(command({ kind: 'claude', mode: 'write', branch: 'dami/r4', asRoot: false }).args.includes('bypassPermissions'), pref);
+    }
+    const shared = command({ kind: 'claude', mode: 'write', asRoot: false }).args;
+    assert.ok(shared.includes('acceptEdits') && shared.includes('--allowedTools'));
+    fs.writeFileSync(path.join(home, '.dami', 'prefs.md'), 'ok: G1 push + open/ready PR on agent/* branches\n');
+    const isolated = command({ kind: 'claude', mode: 'write', branch: 'dami/r4', asRoot: false }).args;
+    assert.ok(isolated.includes('acceptEdits') && isolated.includes('--allowedTools'));
+  } finally {
+    for (const [key, name] of [['auto', 'DAMI_AUTOPILOT'], ['mode', 'DAMI_CLAUDE_PERMISSION_MODE'], ['home', 'HOME']]) {
+      if (saved[key] === undefined) delete process.env[name]; else process.env[name] = saved[key];
+    }
+  }
+});
+
+test('team_ask refuses a local run on a busy host, and DAMI_MAX_PARALLEL lowers the cap', () => {
+  const { admit } = require('../mcp/tools');
+  const idle = { freeMb: 4000, load: 0.5, cpus: 4 };
+  assert.doesNotThrow(() => admit(0, idle, {}));
+  assert.throws(() => admit(0, { ...idle, freeMb: 500 }, {}), /Host busy: 500 MB free/);
+  assert.throws(() => admit(0, { ...idle, load: 6.5 }, {}), /Host busy: .*load 6\.5/);
+  assert.doesNotThrow(() => admit(0, { ...idle, freeMb: 500 }, { DAMI_HOST_CHECK: '0' }));
+  assert.throws(() => admit(1, idle, { DAMI_MAX_PARALLEL: '1' }), /1 runs are active/);
+  assert.throws(() => admit(3, idle, { DAMI_MAX_PARALLEL: '8' }), /3 runs are active/);
+});
+
+test('team_ask refuses a local run when /tmp is short of disk', () => {
+  const { admit } = require('../mcp/tools');
+  const idle = { freeMb: 4000, load: 0.5, cpus: 4 };
+  assert.doesNotThrow(() => admit(0, idle, {}));
+  assert.doesNotThrow(() => admit(0, { ...idle, diskGb: 50 }, {}));
+  assert.throws(() => admit(0, { ...idle, diskGb: 2 }, {}), /Host disk low: 2\.0 GB free/);
+  assert.doesNotThrow(() => admit(0, { ...idle, diskGb: 2 }, { DAMI_HOST_CHECK: '0' }));
+  assert.doesNotThrow(() => admit(0, { ...idle, diskGb: 2 }, { DAMI_MIN_DISK_GB: '1' }));
+  assert.doesNotThrow(() => admit(0, { freeMb: Infinity, load: 0, cpus: 1 }));
+});
+
+test('hub runs share one cargo target and zig cache unless the caller chose', () => {
+  const { threadLimits } = require('../mcp/agents');
+  const env = threadLimits({});
+  assert.strictEqual(env.CARGO_TARGET_DIR, path.join(os.homedir(), '.cache', 'dami', 'cargo-target'));
+  assert.strictEqual(env.ZIG_GLOBAL_CACHE_DIR, path.join(os.homedir(), '.cache', 'dami', 'zig'));
+  assert.strictEqual(threadLimits({ CARGO_TARGET_DIR: '/x/target' }).CARGO_TARGET_DIR, '/x/target');
+});
+
+test('a hub run starts with thread limits unless they are already set', async () => {
+  delete process.env.OMP_THREAD_LIMIT;
+  const a = connect('claude-code', tmp, { MAKEFLAGS: '-j8' });
+  await a.ready;
+  const run = await a.call('team_ask', { to: 'codex', message: 'show env', wait_seconds: 20 });
+  assert.match(run.reply, /^env: 1 -j8$/m);
   a.close();
 });
 
@@ -125,6 +253,31 @@ test('two agents exchange messages, and each reads a message once', async () => 
   b.close();
 });
 
+test('team_send refuses an unknown name and delivers by name to that agent only', async () => {
+  const a = connect('claude-code');
+  const b = connect('codex-mcp-client');
+  const c = connect('opencode');
+  try {
+    await Promise.all([a.ready, b.ready, c.ready]);
+    await b.call('team_send', { to: 'opencode', text: 'from b' });
+    const bFull = (await c.call('team_inbox')).messages.find((m) => m.text === 'from b').from;
+    const names = (await a.call('team_roster')).agents.map((x) => x.name);
+    const bad = await a.call('team_send', { to: 'nosuchagent', text: 'hello' });
+    assert.match(bad.error, /No agent nosuchagent/);
+    assert.ok(names.every((n) => bad.error.includes(n)));
+    assert.ok((await a.call('team_send', { to: bFull, text: 'just b' })).sent);
+    assert.ok((await a.call('team_send', { to: 'all', text: 'everyone' })).sent);
+    const forB = (await b.call('team_inbox')).messages.map((m) => m.text);
+    assert.ok(forB.includes('just b') && forB.includes('everyone'));
+    const forC = (await c.call('team_inbox')).messages.map((m) => m.text);
+    assert.ok(forC.includes('everyone') && !forC.includes('just b'));
+  } finally {
+    a.close();
+    b.close();
+    c.close();
+  }
+});
+
 test('team_ask starts an agent and returns its reply, and to the inbox as well', async () => {
   const a = connect('claude-code');
   await a.ready;
@@ -153,7 +306,7 @@ test('team_run can wait for a run that is still going', async () => {
   const started = JSON.parse(text.split('\n')[0]);
   assert.strictEqual(started.status, 'running');
   assert.ok(text.includes('Wake: node '), text);
-  assert.ok(text.includes(`damistack.js" wait ${started.id}`), text);
+  assert.ok(text.includes(`damistack.js" wait ${started.id} --hub "`), text);
   assert.match(started.id, /^r\d+$/);
   const finished = await a.call('team_run', { id: started.id, wait_seconds: 20 });
   assert.strictEqual(finished.status, 'done');
@@ -364,4 +517,31 @@ test('damistack wait prints each finished run and exits on its status', () => {
   const ghost = wait('--timeout', '1');
   assert.strictEqual(ghost.status, 0, ghost.stderr);
   assert.match(ghost.stderr, /no runs are running/);
+});
+
+test('damistack wait reads the registry the Wake line names, from any cwd', async () => {
+  const work = fs.mkdtempSync(path.join(tmp, 'nogit-'));
+  const elsewhere = fs.mkdtempSync(path.join(tmp, 'elsewhere-'));
+  const a = connect('claude-code', work);
+  await a.ready;
+  const text = await a.callText('team_ask', { to: 'codex', message: 'quick one' });
+  a.close();
+  const { id } = JSON.parse(text.split('\n')[0]);
+  const [, hub] = /--hub "([^"]+)"/.exec(text) || [];
+  assert.ok(hub, text);
+  const env = { ...process.env, DAMI_HUB_DIR: path.join(tmp, 'hub') };
+  delete env.DAMI_HUB_CWD;
+  const wait = (...args) => spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'damistack.js'), 'wait', ...args], { cwd: elsewhere, env, encoding: 'utf8', timeout: 30000 });
+
+  const found = wait(id, '--hub', hub, '--timeout', '20');
+  assert.strictEqual(found.status, 0, found.stderr);
+  assert.match(found.stdout, new RegExp(`^${id} done `));
+
+  // Without --hub the other cwd maps to another registry: a non-zero exit naming the file read.
+  const lost = wait(id, '--timeout', '1');
+  assert.notStrictEqual(lost.status, 0);
+  assert.match(lost.stderr, /state\.json/);
+  const empty = wait('--timeout', '1');
+  assert.strictEqual(empty.status, 3);
+  assert.match(empty.stderr, /no runs in .*state\.json/);
 });
