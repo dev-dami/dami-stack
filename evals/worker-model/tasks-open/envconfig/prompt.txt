@@ -1,0 +1,1 @@
+ops wants to set config from environment variables too, like APP_PORT=8080 or APP_MAX_RETRIES=5, for every setting. please wire that in so it behaves like the rest of the config system. add tests (`node --test`), commit when done.

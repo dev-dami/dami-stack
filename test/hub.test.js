@@ -25,8 +25,8 @@ process.stdin.on('end', () => {
 fs.writeFileSync(fakeCli, process.platform === 'win32' ? `@node "${fakeAgent}" %*\r\n` : `#!/bin/sh\nexec node "${fakeAgent}" "$@"\n`);
 if (process.platform !== 'win32') fs.chmodSync(fakeCli, 0o755);
 
-function connect(clientName, cwd = tmp, extraEnv = {}) {
-  const child = spawn(process.execPath, [SERVER], {
+function connect(clientName, cwd = tmp, extraEnv = {}, prefix = []) {
+  const child = spawn(process.execPath, [...prefix, SERVER], {
     env: {
       ...process.env, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_HUB_CWD: cwd, DAMI_AGENT: '', DAMI_CLI_CODEX: fakeCli,
       DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), DAMI_HOST_CHECK: '0', ...extraEnv,
@@ -362,22 +362,28 @@ test('a run can be stopped, and active runs are capped', async () => {
   a.close();
 });
 
-test('a vibe client, which passes no env, is told by DAMI_KIND and matched to its run by folder', async () => {
+// Vibe starts the hub with none of its own env, while the vibe process keeps DAMI_RUN.
+const stripper = path.join(tmp, 'strip-env.js');
+fs.writeFileSync(stripper, `const env = { ...process.env }; delete env.DAMI_RUN; delete env.DAMI_AGENT;
+const c = require('child_process').spawn(process.execPath, process.argv.slice(2), { env, stdio: 'inherit' });
+c.on('exit', (code) => process.exit(code || 0));`);
+
+test('a vibe client, which passes no env, is told by DAMI_KIND and named for its run', async () => {
   const a = connect('claude-code', tmp, { DAMI_CLI_VIBE: fakeCli });
   await a.ready;
-  const run = await a.call('team_ask', { to: 'vibe', message: 'please hang' });
-  // Vibe calls itself "mcp" and drops DAMI_AGENT and DAMI_RUN [observed].
-  const v = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: '' });
-  const { result } = await v.ready;
-  assert.match(result.instructions, /For an agent a lead started\./);
-  const roster = await a.call('team_roster');
-  assert.ok(roster.agents.some((x) => x.name === `vibe-${run.id}` && x.kind === 'vibe'), JSON.stringify(roster.agents));
-  assert.strictEqual((await a.call('team_run', { id: run.id, stop: true })).status, 'stopped');
-  // With no vibe run in this folder, a vibe client is a lead and gets the routing map.
+  const r1 = await a.call('team_ask', { to: 'vibe', message: 'please hang' });
+  const r2 = await a.call('team_ask', { to: 'vibe', message: 'please hang' });
+  // Vibe calls itself "mcp" [observed]; two runs share one folder.
+  const v1 = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: r1.id }, [stripper]);
+  const v2 = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: r2.id }, [stripper]);
+  for (const v of [v1, v2]) assert.match((await v.ready).result.instructions, /For an agent a lead started\./);
+  const names = (await a.call('team_roster')).agents.filter((x) => x.kind === 'vibe').map((x) => x.name).sort();
+  if (process.platform === 'linux') assert.deepStrictEqual(names, [`vibe-${r1.id}`, `vibe-${r2.id}`].sort());
+  // A person's own vibe session in the same folder, while runs are live, stays a lead.
   const lead = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: '' });
-  const led = (await lead.ready).result;
-  assert.doesNotMatch(led.instructions, /For an agent a lead started\./);
-  for (const c of [a, v, lead]) c.close();
+  if (process.platform === 'linux') assert.doesNotMatch((await lead.ready).result.instructions, /For an agent a lead started\./);
+  for (const r of [r1, r2]) assert.strictEqual((await a.call('team_run', { id: r.id, stop: true })).status, 'stopped');
+  for (const c of [a, v1, v2, lead]) c.close();
 });
 
 test('an unknown or missing agent kind is refused', async () => {

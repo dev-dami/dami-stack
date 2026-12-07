@@ -19,13 +19,14 @@ one() {
   model="${cfg%%+*}"; extra=()
   [[ "$cfg" == *+rules ]] && extra=(--append-system-prompt-file "$RULES")
   start=$(date +%s)
+  if [ "$model" = vibe ] && [[ "$cfg" == *+rules ]]; then echo "vibe+rules is not supported: Vibe can't append a rules file" >&2; return 1; fi
   if [ "$model" = vibe ]; then  # Mistral Vibe on DeepSeek V4.1 Flash, the hub's vibe kind
     (cd "$d/repo" && VIBE_INCLUDE_COMMIT_SIGNATURE=false timeout 900 vibe -p --output text --trust --auto-approve --model "${VIBE_MODEL:-deepseek-v4-1-flash-1017}" \
        --max-price 4 --output-dir "$d/vibe" < "$TD/$task/prompt.txt" > "$d/reply.txt" 2> "$d/stderr.txt")
     python3 - "$d/vibe/export.json" > "$d/result.json" <<'PY'
 import json,sys
 try: e=json.load(open(sys.argv[1]))
-except Exception: e={}
+except Exception as x: e={}; print(f"no vibe export at {sys.argv[1]}: {x}", file=sys.stderr)
 u=e.get("usage",{}) or {}
 print(json.dumps({"total_cost_usd":e.get("cost_usd"),"is_error":e.get("outcome")!="finished",
  "usage":{"output_tokens":u.get("output_tokens"),"cache_read_input_tokens":u.get("cached_input_tokens"),"input_tokens":u.get("input_tokens")}}))

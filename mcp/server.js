@@ -23,15 +23,34 @@ function kindOf(clientName) {
   return ['claude', 'codex', 'opencode', 'vibe'].find((k) => name.includes(k)) || 'agent';
 }
 
-// Without DAMI_RUN in its env, a hub run is found by its working directory: the one running
-// run of this kind started there. Two such runs in one folder (read runs share the lead's
-// tree) stay anonymous rather than guess.
+// Vibe drops its env when it starts the hub, but its own process still holds the run's
+// DAMI_RUN. Where /proc exists the hub reads it from its nearest ancestors, so a parallel
+// run is told apart and a person's own vibe session in the same folder is never taken for
+// a worker. Without /proc, the one running run of this kind in this folder that no agent
+// has joined yet is taken; two such runs stay anonymous rather than guess.
+function ancestorEnv(name, depth = 4) {
+  if (!fs.existsSync('/proc/self/environ')) return undefined;
+  let pid = process.ppid;
+  for (let i = 0; i < depth && pid > 1; i += 1) {
+    try {
+      const hit = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').find((kv) => kv.startsWith(`${name}=`));
+      if (hit) return hit.slice(name.length + 1);
+      pid = Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').split(' ')[1]);
+    } catch { return null; }
+  }
+  return null;
+}
+
 function runHere(state) {
   if (process.env.DAMI_RUN || process.env.DAMI_AGENT) return null;
-  const here = fs.realpathSync(cwd);
+  const live = (id) => state.runs[id] && state.runs[id].status === 'running' && state.runs[id].kind === me.kind;
+  const marked = ancestorEnv('DAMI_RUN');
+  if (marked !== undefined) return marked && live(marked) ? marked : null;
   const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
-  const found = Object.entries(state.runs).filter(([, r]) => r.status === 'running' && r.kind === me.kind && !r.host && real(r.cwd) === here);
-  return found.length === 1 ? found[0][0] : null;
+  const here = real(cwd);
+  const found = Object.keys(state.runs).filter((id) => live(id) && !state.runs[id].host && real(state.runs[id].cwd) === here
+    && !(state.agents[`${me.kind}-${id}`] && !state.agents[`${me.kind}-${id}`].left));
+  return found.length === 1 ? found[0] : null;
 }
 
 function join(clientInfo) {
