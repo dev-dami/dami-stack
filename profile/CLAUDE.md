@@ -17,7 +17,7 @@ These rules come from 30 days of my traces (Nov 2026) and a 72-run worker benchm
 - Send screenshots through `share`. Don't just start a dev server.
 
 ## Token discipline (what the traces say costs money)
-- Subagents are 73% of my spend, mostly Opus workers. In the benchmark, Sonnet workers passed 36/36 cards, the same as Opus, at 48% of the cost. So: Sonnet (`model: sonnet`) for any card with a spec, tests or exact edits, and for scouting, checking and fetching. Opus for design, taste, unclear causes or cross-module work. Fable only when I name it or after two failed runs.
+- Subagents are 73% of my spend, mostly Opus workers. In the benchmark, Sonnet workers passed 36/36 cards, the same as Opus, at 48% of the cost. So: Mistral Vibe on DeepSeek V4.1 Flash (`team_ask {to: "vibe"}`, 18/18 at $0 on 2026-12-07) for any card with a spec, tests or exact edits, and for scouting, checking and fetching. Sonnet (`model: sonnet`) when the card needs Claude-only tools or a vibe run failed. Opus for design, taste, unclear causes or cross-module work. Fable only when I name it or after two failed runs.
 - Give subagents a packet of file paths, not pasted file dumps. Let them read only what they need.
 - A worker that passes about 150k context should hand off with a baton-pass summary to a fresh worker, not keep growing.
 - Cap command output with `| tail -n 60`, `head -c 4000` and `grep -n` before `sed -n`. In 30 days, 2,227 results over 10k characters added about 35M characters of context.

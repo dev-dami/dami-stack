@@ -77,7 +77,7 @@ Cap effort at xhigh, and raise it one step only with a stated reason.
 
 Vibe runs default to DeepSeek V4.1 Flash (`deepseek-v4-1-flash-1017`, Mistral-hosted, 1M context). `DAMI_VIBE_MODEL` or `model` picks another Vibe alias, and `effort` becomes `--thinking` (none, low, high, max). Its runs reported $0.00 in Vibe's export, since the Vibe plan covers Mistral-hosted models [observed]. A vibe worker can't read the stack's skills, so its packet carries what it needs: the card, file paths, the test command and "commit on your branch".
 
-VIBE_EVAL_PLACEHOLDER
+Why mechanical cards and chores go to vibe first: the worker-model eval re-ran on 2026-12-07 with `CONFIGS=vibe` (`evals/results/2026-12-07-worker-model-vibe.md`). DeepSeek V4.1 Flash passed 18/18, the same as Sonnet and Opus, at a median 36 s against Sonnet's 37 s, and $0.00 against Sonnet's $0.21 per card [observed]. Open cards stay on Opus.
 
 Why the Sonnet split falls where it does: three paper cases put each model in the lead's seat, one run per model, so the result is `INCONCLUSIVE` under the file `eval-run.md` in the skill `agent-prose` and reads as a leaning only.
 
