@@ -1,0 +1,1 @@
+checkout is sometimes wrong for some customers. a couple of US people say they got billed in EUR with VAT on a gift card, support can't reproduce it and all our tests pass. figure out what's going on and fix it properly, not just for that one case. add a regression test (run with `node --test`). commit when done.

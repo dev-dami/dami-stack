@@ -19,6 +19,6 @@ Every coding agent reads these rules (Codex, OpenCode, Pi, Claude Code). They co
 ## Spend less, get more
 - Keep command output capped: `| tail -n 60`, `head -c 4000`, and `grep -n` before `sed -n`.
 - Read large files in ranges. Don't re-read a file that hasn't changed.
-- Use the cheapest model that can do the job. In my benchmark, a mid-tier model passed every well-specified card the top model passed, at half the cost. Edits with a spec or tests, search, fetch and checks go to the mid tier. Ambiguous or design-heavy work goes to the top tier.
+- Use the cheapest model that can do the job. In my benchmark, a mid-tier model passed every well-specified card the top model passed, at half the cost. Edits with a spec or tests, search, fetch and checks go to Mistral Vibe on DeepSeek V4.1 Flash (`vibe -p`, or the dami hub's `team_ask {to: "vibe"}`), which passed the same cards at no extra cost; the mid tier is the fallback. Ambiguous or design-heavy work goes to the top tier.
 - Hand off with a short summary instead of dragging a 200k+ context along.
 - When waiting on a build or test, use loops of 240 s or less and re-check. Don't block for 10 minutes.

@@ -177,7 +177,7 @@ function status() {
   }
 
   // These decide which agent kinds a run can start.
-  [['Codex', 'codex'], ['OpenCode', 'opencode']].forEach(([label, name]) => {
+  [['Codex', 'codex'], ['OpenCode', 'opencode'], ['Vibe', 'vibe']].forEach(([label, name]) => {
     if (which(name)) ok(label, 'installed');
     else warn(label, 'not installed');
   });
@@ -237,8 +237,32 @@ function registerOpenCode() {
   return ['OpenCode', true, 'registered'];
 }
 
+// Vibe starts MCP servers without its own env and names itself "mcp" [observed], so the
+// entry carries DAMI_KIND=vibe for the hub to tell its kind. An entry without it, or for
+// another copy of the stack, is replaced whole, so fields added to it by hand are dropped.
+function registerVibe() {
+  if (!which('vibe')) return ['Vibe', null, 'not installed'];
+  const file = path.join(process.env.VIBE_HOME || path.join(os.homedir(), '.vibe'), 'config.toml');
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  // Each [[mcp_servers]] entry runs to the next [[ or to a table that isn't its own sub-table.
+  const block = text.split(/^(?=\[\[)/m)
+    .filter((chunk) => /^\[\[\s*mcp_servers\s*\]\]/.test(chunk))
+    .map((chunk) => chunk.split(/^(?=\[(?!\s*mcp_servers[.\]]))/m)[0])
+    .find((chunk) => /^\s*name\s*=\s*["']dami["']/m.test(chunk));
+  const { command, args } = hubEntry();
+  if (block && /DAMI_KIND\s*=\s*"vibe"/.test(block) && block.includes(JSON.stringify(args[0]))) return ['Vibe', true, 'already registered'];
+  if (block) {
+    const removed = run('vibe', ['mcp', 'remove', 'dami'], { encoding: 'utf8' });
+    if (removed.status !== 0) return ['Vibe', false, `could not replace the old dami entry: ${removed.stderr}`.trim()];
+  }
+  const added = run('vibe', ['mcp', 'add', 'dami', '--transport', 'stdio', '--command', command,
+    ...args.flatMap((a) => ['--arg', a]), '--env', 'DAMI_KIND=vibe'], { encoding: 'utf8' });
+  if (added.status !== 0) return ['Vibe', false, `failed: ${added.stderr}`.trim()];
+  return ['Vibe', true, block ? 're-registered' : 'registered'];
+}
+
 function registerHub() {
-  [registerCodex(), registerOpenCode()].forEach(([label, state, detail]) => {
+  [registerCodex(), registerOpenCode(), registerVibe()].forEach(([label, state, detail]) => {
     if (state === true) ok(label, detail);
     else if (state === false) fail(label, detail);
     else warn(label, detail);

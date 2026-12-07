@@ -28,14 +28,14 @@ function finish(fields) {
 function main() {
   const run = withState(dir, (state) => state.runs[id]);
   const runDir = path.join(dir, 'runs', id);
-  const { args, replyFile } = command(run, path.join(runDir, 'reply.txt'));
+  const { args, replyFile, env: kindEnv } = command(run, path.join(runDir, 'reply.txt'));
   const file = which(run.kind);
   const script = /\.(cmd|bat)$/i.test(file);
   const quote = (a) => (/\s/.test(a) ? `"${a}"` : a);
 
   // The asking session's identity must not leak into the new agent: a child-session marker
   // turns off its transcript, and a session id or messaging pipe would point at the wrong session.
-  const env = { ...threadLimits(process.env), DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id };
+  const env = { ...threadLimits(process.env), ...kindEnv, DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id };
   const inherited = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(CHILD_SESSION|SESSION_|HOST_|MESSAGING_|ENTRYPOINT|TERMINAL_MCP_TOOLS|DESKTOP_)|CLAUDE_AGENT_SDK_)/;
   Object.keys(env).filter((key) => inherited.test(key)).forEach((key) => { delete env[key]; });
   const child = spawn(script ? quote(file) : file, script ? args.map(quote) : args, {
@@ -99,11 +99,12 @@ function remote() {
   const sha = hosts.pushUp(host, run.localCwd, run.repo, baseRef);
   withState(dir, (state) => { state.runs[id].sent = sha; });
 
-  const { args } = command({ ...run, cwd: '@CWD@' }, '@OUT@');
+  const { args, env: kindEnv } = command({ ...run, cwd: '@CWD@' }, '@OUT@');
+  const envWords = kindEnv ? ['env', ...Object.entries(kindEnv).map(([k, v]) => `${k}=${v}`)] : [];
   const arg = (a) => (a === '@OUT@' ? '"$RUNDIR/reply.txt"' : a === '@CWD@' ? '"$WT"' : hosts.q(a));
   const child = hosts.spawnScript(host, hosts.runScriptFor(host, {
     repo: run.repo, id: rid, base: baseRef, branch, write: run.mode === 'write',
-    agentLine: [run.kind, ...args].map(arg).join(' '),
+    agentLine: [...envWords, run.kind, ...args].map(arg).join(' '),
     prompt: fs.readFileSync(path.join(runDir, 'prompt.md'), 'utf8'),
     timeoutMinutes: run.timeoutMinutes,
   }));

@@ -15,15 +15,53 @@ const ctx = { cwd, dir, me };
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
 
+// Vibe names itself "mcp" and starts MCP servers without its own env [observed], so
+// `damistack link` registers the hub in Vibe with a static DAMI_KIND=vibe.
 function kindOf(clientName) {
+  if (['claude', 'codex', 'opencode', 'vibe'].includes(process.env.DAMI_KIND)) return process.env.DAMI_KIND;
   const name = (clientName || '').toLowerCase();
-  return ['claude', 'codex', 'opencode'].find((k) => name.includes(k)) || 'agent';
+  return ['claude', 'codex', 'opencode', 'vibe'].find((k) => name.includes(k)) || 'agent';
+}
+
+// Vibe drops its env when it starts the hub, but its own process still holds the run's
+// DAMI_RUN. Where /proc exists the hub reads it from its nearest ancestors, so a parallel
+// run is told apart and a person's own vibe session in the same folder is never taken for
+// a worker. Without /proc, the one running run of this kind in this folder that no agent
+// has joined yet is taken; two such runs stay anonymous rather than guess.
+function ancestorEnv(name, depth = 4) {
+  if (!fs.existsSync('/proc/self/environ')) return undefined;
+  let pid = process.ppid;
+  for (let i = 0; i < depth && pid > 1; i += 1) {
+    try {
+      const hit = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').find((kv) => kv.startsWith(`${name}=`));
+      if (hit) return hit.slice(name.length + 1);
+      pid = Number(fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').split(' ')[1]);
+    } catch { return null; }
+  }
+  return null;
+}
+
+function runHere(state) {
+  if (process.env.DAMI_RUN || process.env.DAMI_AGENT) return null;
+  const live = (id) => state.runs[id] && state.runs[id].status === 'running' && state.runs[id].kind === me.kind;
+  const marked = ancestorEnv('DAMI_RUN');
+  if (marked !== undefined) return marked && live(marked) ? marked : null;
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const here = real(cwd);
+  const found = Object.keys(state.runs).filter((id) => live(id) && !state.runs[id].host && real(state.runs[id].cwd) === here
+    && !(state.agents[`${me.kind}-${id}`] && !state.agents[`${me.kind}-${id}`].left));
+  return found.length === 1 ? found[0] : null;
 }
 
 function join(clientInfo) {
   me.kind = kindOf(clientInfo && clientInfo.name);
-  if (!process.env.DAMI_AGENT) me.name = `${me.kind}-${process.pid}`;
-  withState(dir, (state) => { state.agents[me.name] = { kind: me.kind, seen: Date.now() }; });
+  withState(dir, (state) => {
+    if (!process.env.DAMI_AGENT) {
+      me.run = runHere(state);
+      me.name = me.run ? `${me.kind}-${me.run}` : `${me.kind}-${process.pid}`;
+    }
+    state.agents[me.name] = { kind: me.kind, seen: Date.now() };
+  });
 }
 
 function touch() {
@@ -33,10 +71,10 @@ function touch() {
 }
 
 // Claude Code's session hook already gives the lead the routing map. A hub run (DAMI_RUN
-// or DAMI_AGENT set) gets the short worker card; a Claude lead gets only the hub note, since
+// or DAMI_AGENT set, or matched by runHere) gets the short worker card; a Claude lead gets only the hub note, since
 // the worker card's "never ask a person" would bind the lead and Task subagents share its server.
 function instructions() {
-  const worker = process.env.DAMI_RUN || process.env.DAMI_AGENT;
+  const worker = process.env.DAMI_RUN || process.env.DAMI_AGENT || me.run;
   const name = worker ? 'worker.md' : me.kind === 'claude' ? '' : 'routing-map.md';
   const file = name && path.join(STACK, 'skills', 'ground', 'house-rules', name);
   const text = file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '# dami stack: hub\n\nRules and routes come from the session hook and the skill house-rules. A subagent follows its own agent card and packet.\n';

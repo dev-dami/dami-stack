@@ -25,8 +25,8 @@ process.stdin.on('end', () => {
 fs.writeFileSync(fakeCli, process.platform === 'win32' ? `@node "${fakeAgent}" %*\r\n` : `#!/bin/sh\nexec node "${fakeAgent}" "$@"\n`);
 if (process.platform !== 'win32') fs.chmodSync(fakeCli, 0o755);
 
-function connect(clientName, cwd = tmp, extraEnv = {}) {
-  const child = spawn(process.execPath, [SERVER], {
+function connect(clientName, cwd = tmp, extraEnv = {}, prefix = []) {
+  const child = spawn(process.execPath, [...prefix, SERVER], {
     env: {
       ...process.env, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_HUB_CWD: cwd, DAMI_AGENT: '', DAMI_CLI_CODEX: fakeCli,
       DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), DAMI_HOST_CHECK: '0', ...extraEnv,
@@ -91,6 +91,34 @@ test('team_ask lets a team the user asked for start, and a denied step never sto
   const prompt = askPrompt({ name: 'lead' }, { mode: 'write', cwd: '/w' }, 'hi');
   assert.match(prompt, /a tool or safety check denies it, skip that step without retrying it another way/);
   assert.match(prompt, /Never stop the whole run/);
+});
+
+test('vibe runs default to DeepSeek V4.1 Flash, approve all in write mode and only read tools in read mode', () => {
+  const { command, VIBE_MODEL } = require('../mcp/agents');
+  const saved = process.env.DAMI_VIBE_MODEL;
+  const after = (args, flag) => args[args.indexOf(flag) + 1];
+  try {
+    delete process.env.DAMI_VIBE_MODEL;
+    const write = command({ kind: 'vibe', mode: 'write', cwd: '/w' }).args;
+    assert.strictEqual(VIBE_MODEL, 'deepseek-v4-1-flash-1017');
+    assert.strictEqual(after(write, '--model'), VIBE_MODEL);
+    assert.strictEqual(after(write, '--workdir'), '/w');
+    assert.ok(write.includes('--auto-approve') && write.includes('--trust'));
+    assert.ok(!write.includes('--enabled-tools') && !write.includes('--thinking'));
+    assert.deepStrictEqual(command({ kind: 'vibe', mode: 'write', cwd: '/w' }).env, { VIBE_INCLUDE_COMMIT_SIGNATURE: 'false' });
+    // The prompt goes on stdin, so -p takes no value.
+    assert.ok(write[write.indexOf('-p') + 1].startsWith('--'));
+    const read = command({ kind: 'vibe', mode: 'read', cwd: '/w', effort: 'high' }).args;
+    assert.ok(!read.includes('--auto-approve'));
+    const enabled = read.filter((a, i) => read[i - 1] === '--enabled-tools');
+    assert.deepStrictEqual(enabled, ['read_file', 'grep', 'web_fetch', 'web_search']);
+    assert.strictEqual(after(read, '--thinking'), 'high');
+    assert.strictEqual(after(command({ kind: 'vibe', mode: 'read', cwd: '/w', model: 'devstral-2' }).args, '--model'), 'devstral-2');
+    process.env.DAMI_VIBE_MODEL = 'mistral-medium-3';
+    assert.strictEqual(after(command({ kind: 'vibe', mode: 'read', cwd: '/w' }).args, '--model'), 'mistral-medium-3');
+  } finally {
+    if (saved === undefined) delete process.env.DAMI_VIBE_MODEL; else process.env.DAMI_VIBE_MODEL = saved;
+  }
 });
 
 test('claude write runs allow git and tests up front, and bypass prompts only isolated under autopilot', () => {
@@ -332,6 +360,30 @@ test('a run can be stopped, and active runs are capped', async () => {
   assert.match(refused.error, /3 runs are active/);
   for (const r of runs) assert.strictEqual((await a.call('team_run', { id: r.id, stop: true })).status, 'stopped');
   a.close();
+});
+
+// Vibe starts the hub with none of its own env, while the vibe process keeps DAMI_RUN.
+const stripper = path.join(tmp, 'strip-env.js');
+fs.writeFileSync(stripper, `const env = { ...process.env }; delete env.DAMI_RUN; delete env.DAMI_AGENT;
+const c = require('child_process').spawn(process.execPath, process.argv.slice(2), { env, stdio: 'inherit' });
+c.on('exit', (code) => process.exit(code || 0));`);
+
+test('a vibe client, which passes no env, is told by DAMI_KIND and named for its run', async () => {
+  const a = connect('claude-code', tmp, { DAMI_CLI_VIBE: fakeCli });
+  await a.ready;
+  const r1 = await a.call('team_ask', { to: 'vibe', message: 'please hang' });
+  const r2 = await a.call('team_ask', { to: 'vibe', message: 'please hang' });
+  // Vibe calls itself "mcp" [observed]; two runs share one folder.
+  const v1 = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: r1.id }, [stripper]);
+  const v2 = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: r2.id }, [stripper]);
+  for (const v of [v1, v2]) assert.match((await v.ready).result.instructions, /For an agent a lead started\./);
+  const names = (await a.call('team_roster')).agents.filter((x) => x.kind === 'vibe').map((x) => x.name).sort();
+  if (process.platform === 'linux') assert.deepStrictEqual(names, [`vibe-${r1.id}`, `vibe-${r2.id}`].sort());
+  // A person's own vibe session in the same folder, while runs are live, stays a lead.
+  const lead = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: '' });
+  if (process.platform === 'linux') assert.doesNotMatch((await lead.ready).result.instructions, /For an agent a lead started\./);
+  for (const r of [r1, r2]) assert.strictEqual((await a.call('team_run', { id: r.id, stop: true })).status, 'stopped');
+  for (const c of [a, v1, v2, lead]) c.close();
 });
 
 test('an unknown or missing agent kind is refused', async () => {
