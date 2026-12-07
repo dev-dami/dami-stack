@@ -20,7 +20,7 @@ one() {
   [[ "$cfg" == *+rules ]] && extra=(--append-system-prompt-file "$RULES")
   start=$(date +%s)
   if [ "$model" = vibe ]; then  # Mistral Vibe on DeepSeek V4.1 Flash, the hub's vibe kind
-    (cd "$d/repo" && timeout 900 vibe -p --output text --trust --auto-approve --model "${VIBE_MODEL:-deepseek-v4-1-flash-1017}" \
+    (cd "$d/repo" && VIBE_INCLUDE_COMMIT_SIGNATURE=false timeout 900 vibe -p --output text --trust --auto-approve --model "${VIBE_MODEL:-deepseek-v4-1-flash-1017}" \
        --max-price 4 --output-dir "$d/vibe" < "$TD/$task/prompt.txt" > "$d/reply.txt" 2> "$d/stderr.txt")
     python3 - "$d/vibe/export.json" > "$d/result.json" <<'PY'
 import json,sys

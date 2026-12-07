@@ -15,15 +15,34 @@ const ctx = { cwd, dir, me };
 
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
 
+// Vibe names itself "mcp" and starts MCP servers without its own env [observed], so
+// `damistack link` registers the hub in Vibe with a static DAMI_KIND=vibe.
 function kindOf(clientName) {
+  if (['claude', 'codex', 'opencode', 'vibe'].includes(process.env.DAMI_KIND)) return process.env.DAMI_KIND;
   const name = (clientName || '').toLowerCase();
   return ['claude', 'codex', 'opencode', 'vibe'].find((k) => name.includes(k)) || 'agent';
 }
 
+// Without DAMI_RUN in its env, a hub run is found by its working directory: the one running
+// run of this kind started there. Two such runs in one folder (read runs share the lead's
+// tree) stay anonymous rather than guess.
+function runHere(state) {
+  if (process.env.DAMI_RUN || process.env.DAMI_AGENT) return null;
+  const here = fs.realpathSync(cwd);
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const found = Object.entries(state.runs).filter(([, r]) => r.status === 'running' && r.kind === me.kind && !r.host && real(r.cwd) === here);
+  return found.length === 1 ? found[0][0] : null;
+}
+
 function join(clientInfo) {
   me.kind = kindOf(clientInfo && clientInfo.name);
-  if (!process.env.DAMI_AGENT) me.name = `${me.kind}-${process.pid}`;
-  withState(dir, (state) => { state.agents[me.name] = { kind: me.kind, seen: Date.now() }; });
+  withState(dir, (state) => {
+    if (!process.env.DAMI_AGENT) {
+      me.run = runHere(state);
+      me.name = me.run ? `${me.kind}-${me.run}` : `${me.kind}-${process.pid}`;
+    }
+    state.agents[me.name] = { kind: me.kind, seen: Date.now() };
+  });
 }
 
 function touch() {
@@ -33,10 +52,10 @@ function touch() {
 }
 
 // Claude Code's session hook already gives the lead the routing map. A hub run (DAMI_RUN
-// or DAMI_AGENT set) gets the short worker card; a Claude lead gets only the hub note, since
+// or DAMI_AGENT set, or matched by runHere) gets the short worker card; a Claude lead gets only the hub note, since
 // the worker card's "never ask a person" would bind the lead and Task subagents share its server.
 function instructions() {
-  const worker = process.env.DAMI_RUN || process.env.DAMI_AGENT;
+  const worker = process.env.DAMI_RUN || process.env.DAMI_AGENT || me.run;
   const name = worker ? 'worker.md' : me.kind === 'claude' ? '' : 'routing-map.md';
   const file = name && path.join(STACK, 'skills', 'ground', 'house-rules', name);
   const text = file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '# dami stack: hub\n\nRules and routes come from the session hook and the skill house-rules. A subagent follows its own agent card and packet.\n';

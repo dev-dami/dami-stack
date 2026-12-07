@@ -1,0 +1,1 @@
+the report command (node bin/report.js <dir>) got really slow, on prod data it now takes forever since the customer list grew. make it fast again without changing what it outputs. commit when done.

@@ -105,6 +105,7 @@ test('vibe runs default to DeepSeek V4.1 Flash, approve all in write mode and on
     assert.strictEqual(after(write, '--workdir'), '/w');
     assert.ok(write.includes('--auto-approve') && write.includes('--trust'));
     assert.ok(!write.includes('--enabled-tools') && !write.includes('--thinking'));
+    assert.deepStrictEqual(command({ kind: 'vibe', mode: 'write', cwd: '/w' }).env, { VIBE_INCLUDE_COMMIT_SIGNATURE: 'false' });
     // The prompt goes on stdin, so -p takes no value.
     assert.ok(write[write.indexOf('-p') + 1].startsWith('--'));
     const read = command({ kind: 'vibe', mode: 'read', cwd: '/w', effort: 'high' }).args;
@@ -359,6 +360,24 @@ test('a run can be stopped, and active runs are capped', async () => {
   assert.match(refused.error, /3 runs are active/);
   for (const r of runs) assert.strictEqual((await a.call('team_run', { id: r.id, stop: true })).status, 'stopped');
   a.close();
+});
+
+test('a vibe client, which passes no env, is told by DAMI_KIND and matched to its run by folder', async () => {
+  const a = connect('claude-code', tmp, { DAMI_CLI_VIBE: fakeCli });
+  await a.ready;
+  const run = await a.call('team_ask', { to: 'vibe', message: 'please hang' });
+  // Vibe calls itself "mcp" and drops DAMI_AGENT and DAMI_RUN [observed].
+  const v = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: '' });
+  const { result } = await v.ready;
+  assert.match(result.instructions, /For an agent a lead started\./);
+  const roster = await a.call('team_roster');
+  assert.ok(roster.agents.some((x) => x.name === `vibe-${run.id}` && x.kind === 'vibe'), JSON.stringify(roster.agents));
+  assert.strictEqual((await a.call('team_run', { id: run.id, stop: true })).status, 'stopped');
+  // With no vibe run in this folder, a vibe client is a lead and gets the routing map.
+  const lead = connect('mcp', tmp, { DAMI_KIND: 'vibe', DAMI_RUN: '' });
+  const led = (await lead.ready).result;
+  assert.doesNotMatch(led.instructions, /For an agent a lead started\./);
+  for (const c of [a, v, lead]) c.close();
 });
 
 test('an unknown or missing agent kind is refused', async () => {
