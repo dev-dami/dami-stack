@@ -52,7 +52,7 @@ damistack status
 
 ![A skill firing on its own](docs/media/proactive.png)
 
-**7. Ask another agent.** Tell Claude to ask Codex or OpenCode through the hub, as in the recording above. `damistack team` shows who is working and what ran:
+**7. Ask another agent.** Tell Claude to ask Codex, OpenCode or Mistral Vibe through the hub, as in the recording above. `damistack team` shows who is working and what ran:
 
 ```bash
 damistack team
@@ -105,7 +105,7 @@ The dami hub is a small MCP server, plain Node with no dependencies, that lets t
 
 | Tool | What it does |
 | --- | --- |
-| `team_ask` | Starts another agent (Claude Code, Codex or OpenCode) headless with a message, and returns its reply. Read or write mode, optionally on its own git worktree, here or on a remote host |
+| `team_ask` | Starts another agent (Claude Code, Codex, OpenCode or Mistral Vibe) headless with a message, and returns its reply. Read or write mode, optionally on its own git worktree, here or on a remote host |
 | `team_host` | Remote machines for `team_ask`, and Claude Remote Control on them |
 | `team_run` | Checks a run, reads its reply, or stops it |
 | `team_send`, `team_inbox` | Messages between agents that are already running. Replies from runs land in the inbox too |
@@ -198,6 +198,14 @@ npm link
 ### Codex and OpenCode
 
 They read the skills from `~/.agents/skills` and join the hub as an MCP server. `damistack link` does both, and leaves anything that isn't ours alone. The hub hands them the routing map when they connect, and the line in your `AGENTS.md` makes sure they read it.
+
+### Mistral Vibe: the cheap sub-agents
+
+`team_ask {to: "vibe"}` starts [Mistral Vibe](https://github.com/mistralai/mistral-vibe) headless on DeepSeek V4.1 Flash (`deepseek-v4-1-flash-1017`, hosted by Mistral, 1M context). The routing in `house-rules` sends mechanical cards, scouting, checks and chores there first, and falls back to Sonnet when a card needs Claude-only tools or a vibe run fails.
+
+- Read mode enables only `read_file`, `grep`, `web_fetch` and `web_search`, so it can't write or run commands. Write mode runs `--auto-approve`, best with `isolate: true` so the run gets its own worktree.
+- `effort` maps to `--thinking`. `model`, or `DAMI_VIBE_MODEL` for every run, picks another Vibe model alias.
+- Install Vibe and run `vibe --setup` once. The hub finds `vibe` on PATH, or at `DAMI_CLI_VIBE`.
 
 ## Commands
 

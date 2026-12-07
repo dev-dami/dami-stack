@@ -17,7 +17,7 @@ const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0
 
 function kindOf(clientName) {
   const name = (clientName || '').toLowerCase();
-  return ['claude', 'codex', 'opencode'].find((k) => name.includes(k)) || 'agent';
+  return ['claude', 'codex', 'opencode', 'vibe'].find((k) => name.includes(k)) || 'agent';
 }
 
 function join(clientInfo) {

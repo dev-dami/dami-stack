@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Worker-model benchmark: each task x config x rep in a fresh git repo, graded by hidden tests.
+# CONFIGS may include vibe (Mistral Vibe, VIBE_MODEL or DeepSeek V4.1 Flash).
 # Usage: [TASKS=dir] [RULES=file] run.sh <out_dir> [reps] [parallel]
 set -u
 B="$(cd "$(dirname "$0")" && pwd)"
@@ -18,9 +19,22 @@ one() {
   model="${cfg%%+*}"; extra=()
   [[ "$cfg" == *+rules ]] && extra=(--append-system-prompt-file "$RULES")
   start=$(date +%s)
+  if [ "$model" = vibe ]; then  # Mistral Vibe on DeepSeek V4.1 Flash, the hub's vibe kind
+    (cd "$d/repo" && timeout 900 vibe -p --output text --trust --auto-approve --model "${VIBE_MODEL:-deepseek-v4-1-flash-1017}" \
+       --max-price 4 --output-dir "$d/vibe" < "$TD/$task/prompt.txt" > "$d/reply.txt" 2> "$d/stderr.txt")
+    python3 - "$d/vibe/export.json" > "$d/result.json" <<'PY'
+import json,sys
+try: e=json.load(open(sys.argv[1]))
+except Exception: e={}
+u=e.get("usage",{}) or {}
+print(json.dumps({"total_cost_usd":e.get("cost_usd"),"is_error":e.get("outcome")!="finished",
+ "usage":{"output_tokens":u.get("output_tokens"),"cache_read_input_tokens":u.get("cached_input_tokens"),"input_tokens":u.get("input_tokens")}}))
+PY
+  else
   (cd "$d/repo" && timeout 900 claude -p "$(cat "$TD/$task/prompt.txt")" --model "$model" --effort medium \
      --output-format json --permission-mode bypassPermissions --no-session-persistence \
      --max-budget-usd 4 "${extra[@]}" > "$d/result.json" 2> "$d/stderr.txt")
+  fi
   secs=$(( $(date +%s) - start ))
   if RUN="$d" TASK="$TD/$task" bash "$TD/$task/grade.sh" "$d/repo" > "$d/grade.txt" 2>&1; then pass=1; else pass=0; fi
   python3 - "$d/result.json" "$id" "$task" "$cfg" "$rep" "$pass" "$secs" >> "$OUT/results.jsonl" <<'PY'

@@ -93,6 +93,33 @@ test('team_ask lets a team the user asked for start, and a denied step never sto
   assert.match(prompt, /Never stop the whole run/);
 });
 
+test('vibe runs default to DeepSeek V4.1 Flash, approve all in write mode and only read tools in read mode', () => {
+  const { command, VIBE_MODEL } = require('../mcp/agents');
+  const saved = process.env.DAMI_VIBE_MODEL;
+  const after = (args, flag) => args[args.indexOf(flag) + 1];
+  try {
+    delete process.env.DAMI_VIBE_MODEL;
+    const write = command({ kind: 'vibe', mode: 'write', cwd: '/w' }).args;
+    assert.strictEqual(VIBE_MODEL, 'deepseek-v4-1-flash-1017');
+    assert.strictEqual(after(write, '--model'), VIBE_MODEL);
+    assert.strictEqual(after(write, '--workdir'), '/w');
+    assert.ok(write.includes('--auto-approve') && write.includes('--trust'));
+    assert.ok(!write.includes('--enabled-tools') && !write.includes('--thinking'));
+    // The prompt goes on stdin, so -p takes no value.
+    assert.ok(write[write.indexOf('-p') + 1].startsWith('--'));
+    const read = command({ kind: 'vibe', mode: 'read', cwd: '/w', effort: 'high' }).args;
+    assert.ok(!read.includes('--auto-approve'));
+    const enabled = read.filter((a, i) => read[i - 1] === '--enabled-tools');
+    assert.deepStrictEqual(enabled, ['read_file', 'grep', 'web_fetch', 'web_search']);
+    assert.strictEqual(after(read, '--thinking'), 'high');
+    assert.strictEqual(after(command({ kind: 'vibe', mode: 'read', cwd: '/w', model: 'devstral-2' }).args, '--model'), 'devstral-2');
+    process.env.DAMI_VIBE_MODEL = 'mistral-medium-3';
+    assert.strictEqual(after(command({ kind: 'vibe', mode: 'read', cwd: '/w' }).args, '--model'), 'mistral-medium-3');
+  } finally {
+    if (saved === undefined) delete process.env.DAMI_VIBE_MODEL; else process.env.DAMI_VIBE_MODEL = saved;
+  }
+});
+
 test('claude write runs allow git and tests up front, and bypass prompts only isolated under autopilot', () => {
   const { command } = require('../mcp/agents');
   const saved = { auto: process.env.DAMI_AUTOPILOT, mode: process.env.DAMI_CLAUDE_PERMISSION_MODE, home: process.env.HOME };

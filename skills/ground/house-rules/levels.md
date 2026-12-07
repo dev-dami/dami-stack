@@ -22,7 +22,7 @@ The level `hub` means the dami hub, not the hub shape of a chart.
 Levels degrade per move, not as a whole.
 
 - **Hub not registered.** Hub MCP tools are visible only if the client registered the server. If your tool list lacks them, you aren't at hub, whatever another agent on this machine can do.
-- **Other kinds.** At hub, `team_roster` lists the CLIs that can start. Elsewhere, check PATH for `claude`, `codex`, `opencode`.
+- **Other kinds.** At hub, `team_roster` lists the CLIs that can start. Elsewhere, check PATH for `claude`, `codex`, `opencode`, `vibe`.
 
 ## Team moves
 
@@ -54,6 +54,7 @@ Before a dispatch, check the card's tools against its row: web (WebFetch, WebSea
 | hub claude, write | yes, from `docs/permissions.json` | yes | allowlist only, unless bypass | yes | same |
 | hub codex | none: the read-only sandbox has no network [assumed] | no in read mode | yes | write mode only | none |
 | hub opencode | [untested] | [untested] | write mode only [assumed] | write mode only | [untested] |
+| hub vibe | `web_fetch`, `web_search` in both modes | write mode only, through bash | write mode only | write mode only [observed] | none; no Claude tools or skills |
 | host subagent (Agent tool) | only what the lead's settings allow; agent frontmatter doesn't grant it [reported] | same | same | same | ToolSearch first |
 | Herdr or host claude session | the session's own settings [assumed] | same | same | yes | ToolSearch first |
 
@@ -66,13 +67,17 @@ Never let a helper inherit the lead's model. At host on Claude Code, start the r
 | Role | Model | Agent at host |
 |---|---|---|
 | Lead, including its finish-line pass and the message that closes a turn | Opus 5.5, the session model. Never the top-price tier for orchestration or Bash | none |
-| Implementation worker, mechanical card (spec, tests or exact edits given) | Sonnet 5.5 at medium effort | the worker agent, started with `model: sonnet` |
+| Implementation worker, mechanical card (spec, tests or exact edits given) | DeepSeek V4.1 Flash: `team_ask {to: 'vibe', mode: 'write', isolate: true}`, no model passed. Sonnet 5.5 at medium effort when the card needs Claude-only tools (skills, MCP, deferred tools) or a vibe run failed | none for vibe; else the worker agent, started with `model: sonnet` |
 | Implementation worker, open card (design, taste, unclear cause, cross-module) | Opus 5.5 at medium effort, high for the hardest card | `dami:worker` |
 | Sub-lead (a lead under the top lead) over mechanical cards only: its packets and status replies | Sonnet 5.5 | none |
-| Scout, checker of mechanical claims, chores (run, wait, scrape, fetch, rename) | Sonnet 5.5; Haiku 5.5 for pure polling | `dami:scout`, `dami:checker` |
+| Scout, checker of mechanical claims, chores (run, wait, scrape, fetch, rename) | DeepSeek V4.1 Flash through `team_ask {to: 'vibe'}`: read mode for scouting and checks, write mode for chores that run commands. Sonnet 5.5 when vibe is missing or failed; Haiku 5.5 for pure polling | none for vibe; else `dami:scout`, `dami:checker` |
 | Judge, root cause | Opus 5.5 at high effort. The top tier only for a named card, short-lived: after two failed runs, or when the user names it | `dami:judge` |
 
 Cap effort at xhigh, and raise it one step only with a stated reason.
+
+Vibe runs default to DeepSeek V4.1 Flash (`deepseek-v4-1-flash-1017`, Mistral-hosted, 1M context). `DAMI_VIBE_MODEL` or `model` picks another Vibe alias, and `effort` becomes `--thinking` (none, low, high, max). Its runs reported $0.00 in Vibe's export, since the Vibe plan covers Mistral-hosted models [observed]. A vibe worker can't read the stack's skills, so its packet carries what it needs: the card, file paths, the test command and "commit on your branch".
+
+VIBE_EVAL_PLACEHOLDER
 
 Why the Sonnet split falls where it does: three paper cases put each model in the lead's seat, one run per model, so the result is `INCONCLUSIVE` under the file `eval-run.md` in the skill `agent-prose` and reads as a leaning only.
 
@@ -142,7 +147,7 @@ Other-kind `team_ask` → other-kind Herdr workspace → same-kind fresh subagen
 | Same-kind fresh subagent, or a same-kind `team_ask` | `same-kind-fresh` |
 | Solo second pass | `self` |
 
-Headless forms: `claude -p` and `codex exec` are `[observed]` working through the hub. OpenCode is `[untested]`. If a kind fails, drop to the next rung. Outside the hub, check `--help` at use, and pass a short prompt holding only the packet path, so no shell interprets packet text.
+Headless forms: `claude -p`, `codex exec` and `vibe -p` are `[observed]` working through the hub. OpenCode is `[untested]`. If a kind fails, drop to the next rung. Outside the hub, check `--help` at use, and pass a short prompt holding only the packet path, so no shell interprets packet text.
 
 ## Herdr dispatch
 
