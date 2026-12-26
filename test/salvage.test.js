@@ -49,6 +49,8 @@ process.stdin.on('end', () => {
   }
   if (pidfile) fs.writeFileSync(pidfile, String(spawn('sleep', ['300'], { stdio: 'ignore' }).pid));
   console.log('started \\x1b[31mwork\\x1b[0m');
+  const stopfile = (input.match(/stopfile=(\\S+)/) || [])[1];
+  if (stopfile) { setInterval(() => { if (fs.existsSync(stopfile)) process.exit(0); }, 10); return; }
   setTimeout(() => {}, 300000);
 });`);
 fs.writeFileSync(fakeCli, process.platform === 'win32' ? `@node "${fakeAgent}" %*\r\n` : `#!/bin/sh\nexec node "${fakeAgent}" "$@"\n`);
@@ -129,6 +131,22 @@ test('a stopped run streams output to disk, kills its group, keeps status stoppe
   assert.match(run.error, new RegExp(`on ${run.branch}\\.`));
   assert.ok(dead(Number(fs.readFileSync(pidfile, 'utf8'))), 'grandchild must be dead');
   assert.match(git(cwd, 'log', '-1', '--format=%s', run.branch), /\(stopped\)$/);
+});
+
+test('a stop that lands as the agent exits still saves its work, once', async () => {
+  const cwd = repo('t2b');
+  const hub = connect(cwd); await hub.ready;
+  const stopfile = path.join(tmp, 'stopfile2b');
+  const r = await hub.call('team_ask', { to: 'codex', mode: 'write', isolate: true, timeout_minutes: 10, message: `please edit stopfile=${stopfile}` });
+  await until(() => fs.existsSync(runFile(r.id, 'out.txt')) && /started/.test(fs.readFileSync(runFile(r.id, 'out.txt'), 'utf8')));
+  await hub.call('team_run', { id: r.id, stop: true });
+  fs.writeFileSync(stopfile, '');
+  const run = await until(async () => { const v = await hub.call('team_run', { id: r.id }); return v.salvaged && v; }, 10).finally(() => hub.close());
+  assert.strictEqual(run.status, 'stopped');
+  assert.strictEqual(run.commits, 1);
+  assert.match(run.error, new RegExp(`on ${run.branch}\\.`));
+  assert.match(git(cwd, 'log', '-1', '--format=%s', run.branch), /\(stopped\)$/);
+  assert.strictEqual(git(cwd, 'rev-list', '--count', `HEAD..${run.branch}`), '2', 'the agent\'s commit and one save, not two saves');
 });
 
 test('a non-isolated run in the user\'s own folder is never committed', async () => {
@@ -466,6 +484,22 @@ test('an unmerged index keeps every stage', () => {
   assert.strictEqual(git(tree, 'status', '--porcelain'), '');
   assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'half resolved');
 });
+
+for (const [verb, begin] of [['cherry-pick', (g) => g('cherry-pick', 'other')], ['revert', (g) => g('revert', '--no-edit', 'dami/r1~1')]]) {
+  test(`a save in the middle of a ${verb} names the command that drops it`, () => {
+    const { tree, save } = leftover(`s-${verb}`, ({ g, write }) => {
+      g('checkout', '-qb', 'other'); write('a.txt', 'theirs'); g('commit', '-qam', 'theirs');
+      g('checkout', '-q', 'dami/r1'); write('a.txt', 'ours'); g('commit', '-qam', 'ours'); write('a.txt', 'later'); g('commit', '-qam', 'later');
+      try { begin(g); } catch { /* conflict */ }
+    });
+    const saved = save();
+    assert.strictEqual(saved.salvaged, true);
+    assert.ok(saved.note.includes(`until \`git ${verb} --quit\``), saved.note);
+    assert.doesNotMatch(saved.note, /git merge --quit/);
+    git(tree, verb, '--quit');
+    assert.strictEqual(git(tree, 'status', '--porcelain'), '');
+  });
+}
 
 test('if the staged content cannot be kept, the real index is not replaced', () => {
   const { cwd, tree, start, save } = leftover('s6', ({ cwd: main, g, write }) => {
