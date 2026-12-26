@@ -34,7 +34,7 @@ One line, then show the thing.
 - Tool-approval modes alone don't clear gates; autopilot prefs do, as listed under Autopilot.
 - A stricter rule from the host or the user always wins.
 - Only the lead asks. Workers stop and report under `Needs OK`.
-- The lead passes an OK down only as a scoped grant in the packet's `Limits`: `Granted: push agent/x, open draft PR`. Never relay it as pasted prose ("X approved", "X said push"), and never flip a push or no-push limit mid-run without a fresh user message.
+- The lead passes an OK down only as a scoped grant in the packet's `Limits`: `Granted: push agent/x, open PR`. Never relay it as pasted prose ("X approved", "X said push"), and never flip a push or no-push limit mid-run without a fresh user message.
 - Under autopilot the lead pre-grants outward steps in packet `Limits`, so workers never stop for them.
 - Never invent a limit stricter than the prefs or the user's latest message. The latest message beats an older pref.
 - Attribution on commits and PRs: use exactly what the host's attribution reminder says, unless the prefs carry an `attribution:` line, which wins. Never invent, rename or strip trailers on your own, never install a hook to change them (G3), and write no memory about it unless asked. Workers take the attribution line from the packet. If the user objects after commits exist, fix only unpushed commits; rewriting pushed history is G2.

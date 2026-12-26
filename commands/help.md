@@ -20,7 +20,7 @@ With a situation, print only the matching route and command from the guide, in t
 - `/dami:goal` agree a long-running goal and pursue it
 - `/dami:fix` find the confirmed cause of a hard bug and fix it
 - `/dami:check` check work against every request before calling it done
-- `/dami:ship` check, then draft the PR
+- `/dami:ship` check, then write the PR
 - `/dami:land` check, open the PR and drive it to merge-ready
 - `/dami:watch` watch an open PR until merge-ready
 - `/dami:break` try to break the change, keeping only findings a run proves
