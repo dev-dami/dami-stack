@@ -24,6 +24,8 @@ process.stdin.on('end', () => {
     else process.stdout.write(text);
     return;
   }
+  const envfile = (input.match(/envfile=(\\S+)/) || [])[1];
+  if (envfile) { fs.writeFileSync(envfile, JSON.stringify(process.env)); return; }
   if (input.includes('please block')) { console.log('BLOCKED: no shell here'); return; }
   const pidfile = (input.match(/pidfile=(\\S+)/) || [])[1];
   const g = (...a) => execFileSync('git', ['-c', 'user.name=agent', '-c', 'user.email=a@b', ...a], { stdio: 'ignore' });
@@ -214,14 +216,16 @@ test('a detached tree with edits gets a new branch; without edits its own commit
   assert.match(b.run.error, new RegExp(`Its commits are on dami/${b.id}-unfinished`));
 });
 
-test('an existing -unfinished branch is not overwritten', async () => {
+test('an existing -unfinished branch is not overwritten: the work goes to the next free name', async () => {
   const { cwd, run, id } = await timedOut('t9', 'please edit detach', (dir) => {
-    execFileSync('git', ['-C', dir, 'branch', 'dami/r1-unfinished']);
+    git(dir, 'branch', 'dami/r1-unfinished');
+    git(dir, 'branch', 'dami/r1-unfinished-2/nested');
   });
-  assert.strictEqual(git(cwd, 'log', '-1', '--format=%s', 'dami/r1-unfinished'), 'init');
-  assert.match(run.error, /Could not save its work/);
   assert.strictEqual(id, 'r1');
-  assert.ok(!run.salvaged);
+  assert.strictEqual(git(cwd, 'log', '-1', '--format=%s', 'dami/r1-unfinished'), 'init');
+  assert.strictEqual(git(cwd, 'show', 'dami/r1-unfinished-3:wip.txt'), 'unfinished');
+  assert.match(run.error, /edits are on dami\/r1-unfinished-3\./);
+  assert.strictEqual(run.salvaged, true);
 });
 
 test('a tree mid-merge is saved and the note warns about conflict markers', async () => {
@@ -356,13 +360,152 @@ test('an unmerged index keeps every stage', () => {
 
 test('if the staged content cannot be kept, the real index is not replaced', () => {
   const { cwd, tree, start, save } = leftover('s6', ({ cwd: main, g, write }) => {
+    fs.writeFileSync(path.join(main, '.git', 'refs', 'heads', 'dami', 'r1-staged.lock'), '');
+    write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'later');
+  });
+  const saved = save();
+  assert.match(saved.note, /Could not save unfinished edits \(git: dami\/r1-staged cannot be created/);
+  assert.strictEqual(git(tree, 'show', ':a.txt'), 'staged');
+  assert.strictEqual(git(cwd, 'rev-parse', 'dami/r1'), start);
+});
+
+test('an existing -staged branch is not overwritten and does not stop the save', () => {
+  const { cwd, start, save } = leftover('s7', ({ cwd: main, g, write }) => {
     git(main, 'branch', 'dami/r1-staged');
     write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'later');
   });
   const saved = save();
-  assert.match(saved.note, /Could not save unfinished edits \(git: dami\/r1-staged already exists/);
-  assert.strictEqual(git(tree, 'show', ':a.txt'), 'staged');
-  assert.strictEqual(git(cwd, 'rev-parse', 'dami/r1'), start);
+  assert.strictEqual(git(cwd, 'rev-parse', 'dami/r1-staged'), start);
+  assert.strictEqual(git(cwd, 'show', 'dami/r1-staged-2:a.txt'), 'staged');
+  assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'later');
+  assert.match(saved.note, /is on dami\/r1-staged-2\./);
+  assert.doesNotMatch(saved.note, /Could not/);
+});
+
+// Runs fn with variables that point git at another repo, as a hub started from a git hook has.
+function pointedAt(other, fn) {
+  const vars = {
+    GIT_DIR: path.join(other, '.git'), GIT_WORK_TREE: other, GIT_COMMON_DIR: path.join(other, '.git'),
+    GIT_INDEX_FILE: path.join(other, '.git', 'index'), GIT_OBJECT_DIRECTORY: path.join(other, '.git', 'objects'),
+  };
+  Object.assign(process.env, vars);
+  try { return fn(); } finally { for (const name of Object.keys(vars)) delete process.env[name]; }
+}
+const refs = (cwd) => git(cwd, 'for-each-ref', '--format=%(refname) %(objectname)');
+
+test('a caller\'s GIT_DIR and the like do not send the save to another repo', () => {
+  const other = repo('e1-other');
+  const before = [refs(other), fs.readFileSync(path.join(other, '.git', 'index'), 'hex')];
+  const { cwd, tree, save } = leftover('e1', ({ g, write }) => { write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'later'); });
+  const saved = pointedAt(other, save);
+  assert.deepStrictEqual([refs(other), fs.readFileSync(path.join(other, '.git', 'index'), 'hex')], before);
+  assert.strictEqual(saved.salvaged, true);
+  assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'later');
+  assert.strictEqual(git(cwd, 'show', 'dami/r1-staged:a.txt'), 'staged');
+  assert.strictEqual(git(tree, 'status', '--porcelain'), '');
+});
+
+test('a caller\'s GIT_DIR reaches neither the new worktree nor the agent, which keeps its other git settings', async () => {
+  const other = repo('e2-other');
+  const cwd = repo('e2');
+  const before = refs(other);
+  const envfile = path.join(tmp, 'agent-env.json');
+  process.env.GIT_SSH_COMMAND = 'ssh -v';
+  const hub = pointedAt(other, () => connect(cwd));
+  delete process.env.GIT_SSH_COMMAND;
+  await hub.ready;
+  const r = await hub.call('team_ask', { to: 'codex', mode: 'write', isolate: true, timeout_minutes: 1, message: `envfile=${envfile}` });
+  const run = await finished(hub, r.id).finally(() => hub.close());
+  assert.strictEqual(run.status, 'done', run.error);
+  assert.strictEqual(refs(other), before);
+  assert.strictEqual(git(cwd, 'rev-parse', run.branch), git(cwd, 'rev-parse', 'HEAD'));
+  const env = JSON.parse(fs.readFileSync(envfile, 'utf8'));
+  assert.deepStrictEqual(Object.keys(env).filter((k) => /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY)$/.test(k)), []);
+  assert.strictEqual(env.GIT_SSH_COMMAND, 'ssh -v');
+});
+
+test('edits hidden by assume-unchanged or skip-worktree are named, not claimed, and keep their flags', () => {
+  const names = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6 é'];
+  const flagged = (tree) => git(tree, 'ls-files', '-v').split('\n').filter((l) => !l.startsWith('H'));
+  const a = leftover('f1', ({ tree, g, write }) => {
+    [...names, 'same', 'gone', 'absent'].forEach((n) => write(n, 'old'));
+    g('add', '-A'); g('commit', '-qm', 'files');
+    g('update-index', '--assume-unchanged', 'f1', 'f2', 'f3', 'same', 'gone');
+    g('update-index', '--skip-worktree', 'f4', 'f5', 'f6 é', 'absent');
+    names.forEach((n) => write(n, 'new')); write('same', 'old'); write('wip.txt', 'w');
+    fs.rmSync(path.join(tree, 'gone')); fs.rmSync(path.join(tree, 'absent'));
+  });
+  const flags = flagged(a.tree);
+  const saved = a.save();
+  assert.strictEqual(git(a.cwd, 'show', 'dami/r1:wip.txt'), 'w');
+  assert.match(saved.note, /7 files flagged assume-unchanged or skip-worktree .*not saved.*: f1, f2, f3, f4, f5 and 2 more\./);
+  assert.doesNotMatch(saved.note, /same|absent/);
+  assert.deepStrictEqual(flagged(a.tree), flags);
+  assert.strictEqual(fs.readFileSync(path.join(a.tree, 'f1'), 'utf8'), 'new');
+
+  const b = leftover('f2', ({ g, write }) => { g('update-index', '--skip-worktree', 'a.txt'); write('a.txt', 'new'); });
+  const only = b.save();
+  assert.ok(!only.salvaged);
+  assert.match(only.note, /1 file flagged .*not saved.*: a\.txt\./);
+  assert.doesNotMatch(only.note, /unfinished edits are/);
+
+  const c = leftover('f3', ({ g, write }) => { g('update-index', '--assume-unchanged', 'a.txt'); write('wip.txt', 'w'); });
+  assert.doesNotMatch(c.save().note, /assume-unchanged/, 'an unedited flagged file is not mentioned');
+});
+
+test('an edit of the same size, made in the same second as the staging, is saved', async () => {
+  const { cwd, tree, save } = leftover('q1', ({ tree: t, g, write }) => {
+    const at = new Date(Math.floor(Date.now() / 1000) * 1000);
+    const file = path.join(t, 'a.txt');
+    g('config', 'core.trustctime', 'false');
+    write('a.txt', 'one!'); fs.utimesSync(file, at, at); g('add', 'a.txt');
+    write('a.txt', 'two!'); fs.utimesSync(file, at, at);
+    fs.utimesSync(path.join(git(t, 'rev-parse', '--absolute-git-dir'), 'index'), at, at);
+  });
+  await sleep(1100); // The copy of the index gets a later second.
+  save();
+  assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'two!');
+  assert.strictEqual(git(tree, 'status', '--porcelain'), '');
+});
+
+test('a sparse checkout is saved, and the files it leaves out are not recorded as deleted', () => {
+  const { cwd, tree, save } = leftover('sp', ({ tree: t, g, write }) => {
+    for (const d of ['in', 'out']) { fs.mkdirSync(path.join(t, d)); write(`${d}/x`, 'old'); write(`${d}/y`, 'old'); }
+    g('add', '-A'); g('commit', '-qm', 'dirs');
+    g('sparse-checkout', 'set', 'in');
+    fs.mkdirSync(path.join(t, 'out'), { recursive: true });
+    write('in/x', 'new'); write('out/n', 'new'); write('out/x', 'new');
+  });
+  const saved = save();
+  assert.strictEqual(saved.salvaged, true, saved.note);
+  assert.deepStrictEqual(git(cwd, 'show', '--name-status', '--format=', 'dami/r1').split('\n'), ['M\tin/x', 'A\tout/n', 'M\tout/x']);
+  assert.strictEqual(git(cwd, 'show', 'dami/r1:out/y'), 'old');
+  assert.ok(!fs.existsSync(path.join(tree, 'out', 'y')));
+  assert.strictEqual(git(tree, 'status', '--porcelain'), '');
+});
+
+test('content inside a submodule or a nested repo is named as left in the folder', () => {
+  const lib = repo('lib');
+  const withSub = ({ tree, g }) => {
+    g('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib, 'sub'); g('commit', '-qm', 'sub');
+    return path.join(tree, 'sub');
+  };
+  const a = leftover('m1', (t) => { fs.writeFileSync(path.join(withSub(t), 'a.txt'), 'inner'); t.write('wip.txt', 'w'); });
+  const saved = a.save();
+  assert.strictEqual(git(a.cwd, 'show', 'dami/r1:wip.txt'), 'w');
+  assert.match(saved.note, /submodule.* not saved.*left in that folder: sub\./);
+  assert.strictEqual(fs.readFileSync(path.join(a.tree, 'sub', 'a.txt'), 'utf8'), 'inner');
+
+  const b = leftover('m2', (t) => { fs.writeFileSync(path.join(withSub(t), 'new.txt'), 'n'); t.g('config', 'submodule.sub.ignore', 'all'); });
+  const only = b.save();
+  assert.ok(!only.salvaged);
+  assert.match(only.note, /left in that folder: sub\./);
+
+  const c = leftover('m3', (t) => { git(t.cwd, 'clone', '-q', lib, path.join(t.tree, 'deep', 'nested')); });
+  assert.match(c.save().note, /left in that folder: deep\/nested\./);
+
+  const d = leftover('m4', (t) => { withSub(t); t.write('wip.txt', 'w'); });
+  assert.doesNotMatch(d.save().note, /submodule/, 'a clean submodule is not mentioned');
 });
 
 test('a BLOCKED reply longer than the stored part still finishes as failed', async (t) => {
