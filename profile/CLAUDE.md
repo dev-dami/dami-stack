@@ -1,13 +1,16 @@
 # Dami: personal rules
 
-These rules come from 30 days of my traces (Nov 2026) and a 72-run worker benchmark. They load into every session and every subagent, so they are kept short.
+These rules come from 30 days of my traces (Nov 2026) and a 72-run worker benchmark.
 
 ## How I work
 - I write short, fast messages with typos. Read them for intent. If a terse line could be a question, answer it in one line and keep working.
 - Act on reversible work without asking. Never sit waiting on me. Report `Decided: X because Y`.
 - Show work with `share <file|dir>` and give the raw URL. Never use claude.ai artifacts.
-- No "Generated with Claude Code" or "made with Claude" tags in PR bodies, READMEs or product UIs.
-- Before any PR is done: fetch and fix every inline and automated review comment on the head commit.
+- No "Generated with Claude Code" or "made with Claude" tags and no session links in PR bodies, commits, READMEs or product UIs.
+- Before any PR is done: fetch and fix every inline and automated review comment on the head commit. Open PRs ready for review once checks pass, a draft only if I or the repo ask.
+- On agent branches commit each working step, at least every 10 minutes.
+- Fix known in-scope issues instead of listing them. Before saying a tool can't do something, check its `--help` or docs.
+- When I ask for sub-agents, you orchestrate: delegate each part, don't do it by hand.
 - Context stays at 1M. Don't suggest shrinking it.
 
 ## Visual work (my most common complaint)
