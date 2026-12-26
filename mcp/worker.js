@@ -46,9 +46,11 @@ function clip(text, head = text) {
   return blocked(start) === null ? stripAnsi(text).trim().slice(-MAX_REPLY) : start.slice(0, MAX_REPLY);
 }
 
-// After the process group is dead: save what an isolated write run left, then record the end.
+// After the process group is dead: save what an isolated write run left, then record the end,
+// whatever went wrong in the saving. Without a record the run would stay "running" for good.
 function endRun(run, status, error, reply) {
-  const saved = salvage(dir, run, id, status);
+  let saved;
+  try { saved = salvage(dir, run, id, status); } catch (e) { saved = { note: `Could not save what the run left in its folder (${e.message}).` }; }
   const note = saved.note;
   delete saved.note;
   finish({ status, ...saved, ...(reply ? { reply } : {}), error: [error, note].filter(Boolean).join(' ') });
@@ -83,7 +85,8 @@ function main() {
 
   let ending = false;
   const replyText = () => {
-    const fromFile = replyFile && fs.existsSync(replyFile) ? fs.readFileSync(replyFile, 'utf8') : '';
+    let fromFile = '';
+    try { if (replyFile) fromFile = fs.readFileSync(replyFile, 'utf8'); } catch { /* none, or not readable: use the output */ }
     return fromFile ? clip(fromFile) : clip(out.tail(), out.head());
   };
   // Ends the group, then saves leftover work: the group must be dead before git reads the tree.
