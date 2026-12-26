@@ -10,6 +10,7 @@
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { withoutRepoEnv } = require('../mcp/repo-env');
 
 const MESSAGE = 'dami: wip checkpoint';
 const MAX_UNTRACKED = 2000;
@@ -22,7 +23,7 @@ function git(cwd, args, env) {
     encoding: 'utf8',
     windowsHide: true,
     maxBuffer: 16 * 1024 * 1024,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...env },
+    env: { ...withoutRepoEnv(), GIT_OPTIONAL_LOCKS: '0', ...env },
   });
   return r.status === 0 ? r.stdout.trim() : null;
 }
