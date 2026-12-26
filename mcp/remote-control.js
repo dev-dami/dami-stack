@@ -13,6 +13,8 @@ const NAME_MAX = 60;
 const START_WAIT_S = 40;
 const DEFAULT_CAPACITY = 4;
 const DEFAULT_IDLE_HOURS = 24;
+// Seconds to wait before start 2, 3, 4 and 5 after quick exits.
+const PAUSES = [5, 30, 60, 120];
 
 const hash = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 8);
 // tmux stores . and : in a session name as _, so a name holding them is never found again.
@@ -35,6 +37,13 @@ LINK='https://claude\\.ai/code[/?][A-Za-z0-9][^[:space:]]*'
 now() { date +%s; }
 get() { sed -n "s/^$1=//p" "$F" 2>/dev/null | tail -1; }
 pane() { $T capture-pane -Jpt "=$S:" -S - 2>/dev/null | sed '/^[[:space:]]*$/d'; }
+# $1 as a whole number for shell arithmetic, at least $3. A fraction is dropped, and junk becomes $2.
+whole() {
+  local v=\${1%%.*}
+  case $1 in '' | . | *[!0-9.]* | *.*.*) v=$2 ;; esac
+  v=$((10#\${v:-0}))
+  [ "$v" -ge "\${3:-0}" ] && echo "$v" || echo "$3"
+}
 link() { pane | grep -oE "$LINK" | tail -1; }
 
 # A session started from inside Claude Code must not pass that session's identity on.
@@ -73,51 +82,80 @@ endtree() {
   [ -z "$(living $left)" ]
 }
 
-# Newest transcript time for this folder and its worktrees, 0 for none. Fails when it can't tell.
+# Newest transcript time for folder $1, 0 for none. $2: also its worktrees, and it may have no
+# transcript folder yet. Fails when it can't tell.
 newest_transcript() {
-  local p="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" enc d out st
+  local p="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" any=$2 enc d out st
   [ -r "$p" ] && [ -x "$p" ] || return 1
-  if printf %s "$R" | LC_ALL=C grep -q '[^ -~]'; then return 1; fi
-  enc=$(printf %s "$R" | sed 's/[^a-zA-Z0-9]/-/g')
+  if printf %s "$1" | LC_ALL=C grep -q '[^ -~]'; then return 1; fi
+  enc=$(printf %s "$1" | sed 's/[^a-zA-Z0-9]/-/g')
   # Claude Code shortens a long folder name, so match on its start.
-  if [ "\${#enc}" -gt 150 ]; then set -- "$p/\${enc:0:150}"*; else set -- "$p/$enc" "$p/$enc--claude-worktrees-"*; fi
+  if [ "\${#enc}" -gt 150 ]; then set -- "$p/\${enc:0:150}"*
+  elif [ -n "$2" ]; then set -- "$p/$enc" "$p/$enc--claude-worktrees-"*
+  else set -- "$p/$enc"; fi
   for d in "$@"; do shift; [ -d "$d" ] && set -- "$@" "$d"; done
-  [ $# -gt 0 ] || { echo 0; return 0; }
+  [ $# -gt 0 ] || { [ -n "$any" ] && echo 0; return; }
   if stat -c %Y / >/dev/null 2>&1; then st='-c %Y'; else st='-f %m'; fi
   out=$(find "$@" -name '*.jsonl' -exec stat $st {} + 2>/dev/null) || return 1
   printf '%s\\n' "\${out:-0}" | sort -n | tail -1
 }
 
-# True when a session below pid $1 runs a tool. MCP servers start with their session, so a
-# process counts when it is a Claude Code shell or began over a minute after its session.
-tool_running() {
-  local out
-  out=$(ps -e -ww -o pid=,ppid=,etime=,args= | awk -v root="$1" '
+cwd_of() { if [ -d /proc/self ]; then readlink "/proc/$1/cwd"; else lsof -a -p "$1" -d cwd -Fn | sed -n 's/^n//p'; fi 2>/dev/null; }
+
+# What runs below pid $1: "tool PID NAME" for one running tool, then "claude PID" for each
+# claude. MCP servers start with their session, so a process counts as a tool when it is a Claude
+# Code shell or began over a minute after its session. Names leave out arguments: they can hold keys.
+below() {
+  ps -e -ww -o pid=,ppid=,etime=,args= | awk -v root="$1" '
     function secs(e,  d, t, n) { d = 0; if (split(e, t, "-") == 2) { d = t[1]; e = t[2] } n = split(e, t, ":"); return d * 86400 + (n == 3 ? t[1] * 3600 + t[2] * 60 + t[3] : t[1] * 60 + t[2]) }
-    { up[$1] = $2; age[$1] = secs($3); ses[$1] = ($0 ~ / --sdk-url /); sh[$1] = ($0 ~ /shell-snapshots/) }
+    function last(s) { sub(/.*\\//, "", s); return s }
+    {
+      up[$1] = $2; age[$1] = secs($3); ses[$1] = ($0 ~ / --sdk-url /); sh[$1] = ($0 ~ /shell-snapshots/)
+      name[$1] = last($4); wraps = (name[$1] ~ /^(node|bun|deno|python[0-9.]*|bash|sh|npm|npx|uv|uvx)$/)
+      ai[$1] = (ses[$1] || name[$1] == "claude" || $4 ~ /\\/claude\\/versions\\// || (wraps && ($5 ~ /(^|\\/)claude$/ || $5 ~ /\\/claude-code\\//)))
+      if (wraps && $5 != "" && $5 !~ /^-/) name[$1] = name[$1] " " last($5)
+    }
     END {
+      if (!(root in up)) exit 1
       for (p in up) {
-        if (p == root || ses[p]) continue
-        base = ""
-        for (a = p; a in up && a != root && hops[p]++ < 100; a = up[a]) if (base == "" && ses[a]) base = a
+        if (p == root) continue
+        own = ""
+        for (a = p; a in up && a != root && hops[p]++ < 100; a = up[a]) if (own == "" && ses[a]) own = a
         if (a != root) continue
-        if (base == "") base = root
-        if (sh[p] || age[base] - age[p] > 60) { print "tool"; exit }
+        if (ai[p]) list[p] = 1
+        if (own == "") own = root
+        if (tool == "" && !ses[p] && (sh[p] || age[own] - age[p] > 60)) tool = p
       }
-      print "none"
-    }') || return 0
-  [ "$out" != none ]
+      if (tool != "") print "tool", tool, name[tool]
+      for (p in list) print "claude", p
+    }'
 }
 
-# Seconds since anything happened, counting from $1 at the earliest. 0: a tool runs in the
-# tree of pid $2. unknown counts as active.
+# Sets idle to the seconds since anything happened below pid $2, counting from $1 at the
+# earliest, and busy to what keeps it up. Whatever can't be judged gives unknown, which counts
+# as active: a wrong stop loses work, a wrong stay only costs memory.
 idle_for() {
-  local base=$1 m t
-  if [ -n "$2" ] && tool_running "$2"; then echo 0; return; fi
-  m=$(newest_transcript) || { echo unknown; return; }
-  [ "$m" -gt "$base" ] && base=$m
-  t=$(($(now) - base))
-  [ "$t" -gt 0 ] && echo "$t" || echo 0
+  local since=$1 rows kind p rest dir m t at
+  idle=unknown busy= at=$(now)
+  if [ -n "$2" ]; then
+    rows=$(below "$2") || { busy='its processes could not be read'; return; }
+    while read -r kind p rest; do
+      case $kind in
+        tool) idle=0 busy="running process $p ($rest)"; return ;;
+        claude)
+          dir=$(cwd_of "$p")
+          if [ -z "$dir" ] && [ -z "$(living "$p")" ]; then continue; fi
+          if [ -z "$dir" ] || ! m=$(newest_transcript "$dir"); then
+            busy="session process $p, whose transcripts were not found"; return
+          fi
+          [ "$m" -gt "$since" ] && since=$m ;;
+      esac
+    done <<< "$rows"
+  fi
+  m=$(newest_transcript "$R" worktrees) || { busy='transcripts that could not be read'; return; }
+  [ "$m" -gt "$since" ] && since=$m
+  t=$((at - since))
+  [ "$t" -gt 0 ] && idle=$t || idle=0
 }
 `;
 
@@ -132,17 +170,17 @@ save() {
 }
 finish() { state=$1; reason=$2; pid=; save; exit 0; }
 idle_check() {
-  local t i
+  local t
   [ "$IDLE" -gt 0 ] || return 0
   t=$(now)
   [ $((t - checked)) -ge "$EVERY" ] || return 0
   checked=$t
-  i=$(idle_for "$active" "$pid")
-  case $i in
+  idle_for "$active" "$pid"
+  case $idle in
     0 | unknown) active=$t; save ;;
-    *) if [ "$i" -ge "$IDLE" ]; then
+    *) if [ "$idle" -ge "$IDLE" ]; then
         [ -n "$pid" ] && endtree "$pid"
-        finish stopped "idle for $i s, the limit is $IDLE s"
+        finish stopped "idle for $idle s, the limit is $IDLE s"
       fi ;;
   esac
 }
@@ -186,15 +224,16 @@ while :; do
   for t in $exits $last_at; do [ $((last_at - t)) -lt 600 ] && { recent="$recent $t"; n=$((n + 1)); }; done
   exits=$recent
   [ "$n" -ge 5 ] && finish gave-up "claude exited $n times within 10 minutes, last with code $last_code"
-  case $n in 1) pause=1 ;; 2) pause=6 ;; 3) pause=12 ;; *) pause=24 ;; esac
-  pause=$((pause * BACKOFF))
+  set -- $PAUSES
+  shift $((n - 1))
+  pause=$1
   state=restarting reason="claude exited with code $last_code"; save
   echo "dami: claude exited with code $last_code. Starting it again in $pause s. To end it: damistack rc stop"
   sleep "$pause"
   until online; do
     state=waiting reason='no network'; save
     idle_check
-    sleep "$BACKOFF"
+    sleep "\${PAUSES%% *}"
   done
   restarts=$((restarts + 1))
 done
@@ -202,7 +241,7 @@ done
 
 // The whole script for one control. tune shortens the waits in tests.
 function buildScript({ control, repoExpr, session, oldSession, repo, title, sha, capacity, idleSeconds, socket, tune = {} }) {
-  const { wait = START_WAIT_S, poll = 1, backoff = 5, idleEvery } = tune;
+  const { wait = START_WAIT_S, poll = 1, pauses = PAUSES, idleEvery } = tune;
   return `${KIND_PATHS}
 {
 S=${q(session)} OLD=${q(oldSession || '')} T=${q(socket ? `tmux -L ${socket}` : 'tmux')} CONTROL=${control}
@@ -253,7 +292,9 @@ report() {
     [ "$st" = running ] || url=
     field uptime $(($(now) - created))
     a=$(get active)
-    field idle "$(idle_for "\${a:-$created}" "$pid")"
+    idle_for "\${a:-$created}" "$pid"
+    field idle "$idle"
+    field busy "$busy"
     field link "$url"
   elif [ ! -f "$F" ]; then st=stopped why='not started by dami here'
   else
@@ -306,7 +347,8 @@ elif has "$S"; then
   if [ "$(get state)" = failed ]; then end_session failed 'cleared for a new start'
   else field already 1; report; exit 0; fi
 fi
-CAP=\${CAP:-${DEFAULT_CAPACITY}} IDLE=\${IDLE:-${DEFAULT_IDLE_HOURS * 3600}}
+CAP=$(whole "$CAP" ${DEFAULT_CAPACITY} 1) IDLE=$(whole "$IDLE" ${DEFAULT_IDLE_HOURS * 3600})
+PAUSES="${PAUSES.map((s, i) => `$(whole ${q(String(pauses[i]))} ${s} 1)`).join(' ')}"
 S=${q(session)} F="$D/${session}.state"
 ${sha ? `# Move the copy to the commit just sent, unless someone left changes in it.
 if [ -z "$(git -C "$R" status --porcelain)" ]; then git -C "$R" checkout -q --detach ${q(sha)}; else field note 'left the copy as it was: it has uncommitted changes'; fi
@@ -316,7 +358,7 @@ mkdir -p "$D"
 rm -f "$F"
 EVERY=${idleEvery ?? '$((IDLE / 4)); [ "$EVERY" -gt 300 ] && EVERY=300; [ "$EVERY" -lt 1 ] && EVERY=1'}
 {
-  printf '%s=%q\\n' PATH "$PATH" S "$S" T "$T" R "$R" F "$F" CAP "$CAP" IDLE "$IDLE" EVERY "$EVERY" POLL ${poll} BACKOFF ${backoff} TITLE ${q(title)}
+  printf '%s=%q\\n' PATH "$PATH" S "$S" T "$T" R "$R" F "$F" CAP "$CAP" IDLE "$IDLE" EVERY "$EVERY" POLL ${poll} PAUSES "$PAUSES" TITLE ${q(title)}
   cat <<'DAMI_RC_END'
 ${LIB}
 clean_env
@@ -382,6 +424,7 @@ function describe(r, control) {
     const limit = r.idle_limit_seconds ? `, stops after ${span(r.idle_limit_seconds)} idle` : '';
     lines.push(`up ${span(r.uptime_seconds)}, idle ${r.idle_seconds === null ? 'unknown' : span(r.idle_seconds)}${limit}`);
   }
+  if (r.kept_up_by) lines.push(`counts as active because of ${r.kept_up_by}`);
   if (r.restarts || r.last_exit) lines.push(`restarts ${r.restarts}, last exit ${r.last_exit ? `code ${r.last_exit.code} at ${r.last_exit.at}` : 'none'}`);
   if (control === 'status') {
     lines.push(r.others.length ? 'other Remote Control processes here, not managed by this command:' : 'no other Remote Control processes here');
@@ -440,6 +483,7 @@ function remoteControl(host, { control, cwd, repo, sha, capacity, idle_hours: id
     link: got.link || undefined,
     uptime_seconds: number(got.uptime),
     idle_seconds: number(got.idle),
+    kept_up_by: got.busy || undefined,
     idle_limit_seconds: number(got.idle_limit),
     capacity: number(got.capacity),
     restarts: Number(got.restarts || 0),
@@ -449,4 +493,4 @@ function remoteControl(host, { control, cwd, repo, sha, capacity, idle_hours: id
   return { ...result, output: describe(result, control) };
 }
 
-module.exports = { CONTROLS, checkOptions, oldSessionName, remoteControl, sessionName };
+module.exports = { CONTROLS, LIB, buildScript, checkOptions, oldSessionName, remoteControl, sessionName };

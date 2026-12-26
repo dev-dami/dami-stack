@@ -1,7 +1,7 @@
 // Runs the real scripts against a stand-in claude, a throwaway HOME and a private tmux
 // server, so no real Remote Control or tmux session on this machine is ever touched.
 const assert = require('node:assert');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -18,24 +18,27 @@ fs.mkdirSync(projects, { recursive: true });
 Object.assign(process.env, { HOME: home, DAMI_TMUX_SOCKET: SOCKET, DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), DAMI_HUB_DIR: path.join(tmp, 'hub') });
 delete process.env.CLAUDE_CONFIG_DIR;
 
-const { oldSessionName, remoteControl, sessionName } = require('../mcp/remote-control');
+const { LIB, buildScript, oldSessionName, remoteControl, sessionName } = require('../mcp/remote-control');
 const { handlers } = require('../mcp/tools');
 
 // What claude does is the repo's `mode` file. Each launch and each typed line is recorded.
 const bin = (name, text) => fs.writeFileSync(path.join(home, '.local', 'bin', name), text, { mode: 0o755 });
 bin('claude', `#!/bin/bash
+[ "$1" = --print ] && while :; do sleep 0.2; done
 echo "$*" >> launches
 n=$(wc -l < launches)
 up() { echo "Connected ${LINK}"; }
+go() { until [ -e go ]; do sleep 0.1; done; }
 stay() { while :; do sleep 0.2; done; }
 listen() { while read -r line; do echo "$line" >> typed; done; stay; }
 case $(cat mode) in
   exit) echo "Error: You must be logged in to use Remote Control"; exit 1 ;;
   silent) echo "see https://claude.ai/code) to begin"; stay ;;
   trust) echo "Trusting turns on hooks"; printf 'Trust %s? [y/N] ' "$PWD"; read -r line; echo "$line" >> typed; echo "Trust saved"; sleep 1; up; listen ;;
-  crash) up; [ "$n" = 1 ] && { sleep 1; exit 7; }; stay ;;
-  crashloop) up; [ "$n" = 1 ] && sleep 1.5; exit 9 ;;
+  crash) up; [ "$n" = 1 ] && { go; exit 7; }; stay ;;
+  crashloop) up; [ "$n" = 1 ] && go; exit 9 ;;
   tool) up; bash -c ': shell-snapshots/snapshot-x; while :; do sleep 0.2; done' & stay ;;
+  elsewhere) up; (cd "$(cat where)" && exec claude --print --sdk-url x) & stay ;;
   child) up; bash -c 'trap "" TERM; echo $$ > grandchild; while :; do sleep 0.2; done' & stay ;;
   *) up; listen ;;
 esac
@@ -43,7 +46,7 @@ esac
 // Offline while the file exists. Never touches the real network.
 bin('curl', `#!/bin/bash\n[ -e "${home}/offline" ] && exit 6\nexit 0\n`);
 
-const TUNE = { wait: 15, poll: 0.2, backoff: 0.2 };
+const TUNE = { wait: 15, poll: 0.2, pauses: [1, 1, 1, 1] };
 const HOUR = 1 / 3600;
 let count = 0;
 function repo(mode, name = `repo-${count += 1}`) {
@@ -133,11 +136,12 @@ test('a link means running, a second start reports the first, and no file holds 
 });
 
 test('a crash is followed by a restart, once the network is back', { skip }, async (t) => {
-  const { rc, read } = repo('crash');
+  const { dir, rc, read } = repo('crash');
   const offline = path.join(home, 'offline');
   t.after(() => fs.rmSync(offline, { force: true }));
   rc('start');
   fs.writeFileSync(offline, '');
+  fs.writeFileSync(path.join(dir, 'go'), '');
   const waiting = await until(() => { const s = rc('status'); return s.state === 'waiting' && s; }, 'waiting');
   assert.strictEqual(waiting.reason, 'no network');
   assert.strictEqual(waiting.link_present, false);
@@ -150,8 +154,10 @@ test('a crash is followed by a restart, once the network is back', { skip }, asy
 });
 
 test('it gives up after 5 exits and says so', { skip }, async () => {
-  const { rc, read } = repo('crashloop');
-  rc('start');
+  const { dir, rc, read } = repo('crashloop');
+  // Decimals and zero must not break the shell's whole-number arithmetic.
+  rc('start', { tune: { ...TUNE, pauses: [0.2, '1.9', 0, 1] } });
+  fs.writeFileSync(path.join(dir, 'go'), '');
   const s = await until(() => { const r = rc('status'); return r.state === 'gave-up' && r; }, 'give up', 40000);
   assert.match(s.reason, /exited 5 times within 10 minutes, last with code 9/);
   assert.strictEqual(read('launches').length, 5);
@@ -171,14 +177,78 @@ test('a running tool, a changing worktree transcript, or idle_hours 0 keeps it u
   const never = repo('ok');
   const folder = path.join(projects, `${chat.dir.replace(/[^a-zA-Z0-9]/g, '-')}--claude-worktrees-x`);
   fs.mkdirSync(folder, { recursive: true });
-  const timer = setInterval(() => fs.writeFileSync(path.join(folder, 's.jsonl'), '{}'), 500);
-  t.after(() => clearInterval(timer));
+  // Its own process: spawnSync blocks timers in this one.
+  const touch = spawn('bash', ['-c', 'while :; do echo "{}" > "$0"; sleep 0.5; done', path.join(folder, 's.jsonl')], { stdio: 'ignore' });
+  t.after(() => touch.kill());
   tool.rc('start', { idle_hours: 3 * HOUR });
   chat.rc('start', { idle_hours: 3 * HOUR });
   never.rc('start', { idle_hours: 0 });
   await new Promise((done) => { setTimeout(done, 8000); });
-  assert.strictEqual(tool.rc('status').idle_seconds, 0);
+  const busy = tool.rc('status');
+  assert.strictEqual(busy.idle_seconds, 0);
+  assert.match(busy.output, /counts as active because of running process \d+ \(bash\)/);
   for (const r of [tool, chat, never]) assert.strictEqual(r.rc('stop').reason, 'stopped by request');
+});
+
+test('a session elsewhere counts as active until its transcripts are found and idle', { skip }, async () => {
+  const { dir, rc } = repo('elsewhere');
+  const where = path.join(tmp, 'far', 'work.tree');
+  fs.mkdirSync(where, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'where'), where);
+  rc('start', { idle_hours: 3 * HOUR });
+  await new Promise((done) => { setTimeout(done, 6000); });
+  const unsure = rc('status');
+  assert.strictEqual(unsure.state, 'running');
+  assert.strictEqual(unsure.idle_seconds, null);
+  assert.match(unsure.kept_up_by, /^session process \d+, whose transcripts were not found$/);
+
+  // Found and changing: active. Found and quiet: idle.
+  const folder = path.join(projects, where.replace(/[^a-zA-Z0-9]/g, '-'));
+  fs.mkdirSync(folder);
+  const touch = spawnSync('bash', ['-c', 'for i in 1 2 3 4 5 6 7 8 9 10; do echo "{}" > "$0"; sleep 0.5; done', path.join(folder, 's.jsonl')]);
+  assert.strictEqual(touch.status, 0);
+  const active = rc('status');
+  assert.strictEqual(active.state, 'running');
+  assert.strictEqual(active.kept_up_by, undefined);
+  const s = await until(() => { const r = rc('status'); return r.state === 'stopped' && r; }, 'idle stop');
+  assert.match(s.reason, /^idle for/);
+});
+
+const lib = (script) => spawnSync('bash', ['-c', `${LIB}\n${script}`], { encoding: 'utf8' }).stdout.trim();
+
+test('a server started late counts as running and is named without its arguments', { skip }, () => {
+  const table = (late) => `ps() { cat <<'END'
+10 1 01:00:00 /usr/bin/claude remote-control
+11 10 50:00 /x/claude/versions/2.1 --print --sdk-url https://x
+12 11 49:50 node /srv/early.js --key SECRET
+13 11 ${late} node /srv/late.js --key SECRET
+99 1 00:05 node /other.js
+END
+}
+below 10`;
+  assert.strictEqual(lib(table('10:00')), 'tool 13 node late.js\nclaude 11');
+  assert.strictEqual(lib(table('49:40')), 'claude 11');
+  assert.strictEqual(lib(`${table('10:00')}5 || echo unknown`), 'unknown');
+});
+
+test('settings that are not whole numbers never reach the shell arithmetic', { skip }, () => {
+  const values = ['7', '0.2', '1.9', '08', '', 'soon', '-3', '1.2.3', '.', '.5'];
+  const got = lib(values.map((v) => `whole '${v}' 30 1`).join('\n')).split('\n');
+  assert.deepStrictEqual(got, ['7', '1', '1', '8', '30', '30', '30', '30', '30', '1']);
+});
+
+test('the generated scripts are valid bash', { skip }, () => {
+  const check = (script) => { const r = spawnSync('bash', ['-n'], { input: script, encoding: 'utf8' }); assert.strictEqual(r.status, 0, r.stderr); assert.strictEqual(r.stderr, ''); };
+  const base = { repoExpr: '"$HOME"/\'it\'\\\'\'s\'', session: 's', repo: 'r', title: "it's $(here)" };
+  for (const control of ['start', 'status', 'stop', 'restart']) {
+    const script = buildScript({ ...base, control });
+    check(script);
+    // To the outer script the supervisor is only text, so it needs its own check.
+    const inner = script.match(/<<'DAMI_RC_END'\n([\s\S]*)\nDAMI_RC_END\n/)[1];
+    assert.match(inner, /claude remote-control/);
+    check(inner);
+  }
+  check(buildScript({ ...base, control: 'start', sha: 'abc', capacity: 2, idleSeconds: 0, oldSession: 'old', socket: 'x' }));
 });
 
 test('stop ends a grandchild that ignores TERM, and no other session', { skip }, async () => {
