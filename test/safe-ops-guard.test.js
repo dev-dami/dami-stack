@@ -235,6 +235,19 @@ test('pgrep -f output, or a variable holding it, never goes to a real file', () 
   ]);
 });
 
+test('printf -v captures pgrep -f output like P=$(...); printing it stays allowed', () => {
+  each(2, [
+    'printf -v P \'%s\' "$(pgrep -f x)"; ./stop.sh $P', 'printf -vP %s "$(pgrep -f x)"; ./stop.sh $P', 'printf "-v" P %s "$(pgrep -f x)"; ./stop.sh $P', "printf $'-v' P %s $(pgrep -f x); ./stop.sh $P",
+    'printf >/dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'printf 2> /dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'printf </dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P',
+    '>/dev/null printf -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'command printf -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'O=-v; printf $O P %s "$(pgrep -f x)"; ./stop.sh $P',
+    'printf -v P \'%s\' "$(pgrep -f x)"; printf \'%s\' "$P" > pids', 'printf >/dev/null -v P %s "$(pgrep -f x)"; echo $P > pids',
+  ]);
+  each(0, [
+    'printf \'%s\\n\' "$(pgrep -f x)"', "printf $'%s\\n' \"$(pgrep -f x)\"; npm test", 'printf \'%s\\n\' "$(pgrep -f x)"; npm test', 'printf -- \'%s\\n\' "$(pgrep -f x)"; npm test', 'printf "$(pgrep -f x)"; npm test',
+    'printf -v P %s "$(pgrep -f x)"; echo "$P"', 'printf -v P %s hi; ./go.sh $P',
+  ]);
+});
+
 test('awk beside pgrep -f takes only -F and -v and a program that is readable here', () => {
   each(0, [
     "pgrep -af x | awk '{print $1}'", "pgrep -af x | awk -F: '{print $1}'", "pgrep -af x | awk -F '|' '{print $1}'", "pgrep -af x | awk -v me=$$ '$1 != me {print $1}'",
@@ -291,6 +304,17 @@ test('a $TMPDIR write through a link, or beside ln, is refused', posix, () => wi
     'echo hi > $TMPDIR/root/x', 'mkdir -p "$TMPDIR/root/a/b"', 'mkdir $TMPDIR/{real,root}/x', 'echo hi > $TMPDIR/dangling', '(echo hi > $TMPDIR/dangling)', 'echo hi > $TMPDIR/root/../x',
     'ln -s / $TMPDIR/l; echo hi > $TMPDIR/l/x', '/bin/ln -s / $TMPDIR/l && touch $TMPDIR/l/x', "sh -c 'l\"n\" -s / $TMPDIR/l'; touch $TMPDIR/l/x",
   ]) assert.strictEqual(go(command).status, 2, command);
+}));
+
+test('only an unquoted ) closes a subshell; a quoted one belongs to the file name', posix, () => withSession((go, dir) => {
+  fs.symlinkSync('/dami-no-such-file', path.join(dir, 'note)'));
+  fs.symlinkSync('/', path.join(dir, 'root)'));
+  for (const command of [
+    'echo hi > "$TMPDIR/note)"', "echo hi > $TMPDIR/'note)'", 'echo hi > $TMPDIR/note\\)', '(echo hi > "$TMPDIR/note)")', '(echo hi > $TMPDIR/note\\))', 'touch "$TMPDIR/root)"', 'echo hi > "$TMPDIR/note)"""',
+  ]) assert.strictEqual(go(command).status, 2, command);
+  for (const command of ['(echo hi > $TMPDIR/x)', '((echo hi > $TMPDIR/x))', '(echo hi > "$TMPDIR/x")', '(echo hi > "$TMPDIR/note")', 'echo hi > "$TMPDIR/plain)"']) {
+    assert.strictEqual(go(command).status, 0, `${command}: ${go(command).stderr}`);
+  }
 }));
 
 test('rm, rmdir and mv sources on $TMPDIR stay refused while TMPDIR is unset', posix, () => withSession((go, dir) => {
