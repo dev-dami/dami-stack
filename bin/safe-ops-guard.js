@@ -6,6 +6,7 @@
 // oversight [observed]; a checker wrote /chk and /webci.log at the filesystem root [observed].
 // Exit 2 refuses the call and shows stderr to the agent. Anything unexpected exits 0, and
 // DAMI_SAFE_OPS=0 turns the guard off. The rules themselves: safe-ops.md in house-rules.
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -13,12 +14,13 @@ const sessionTmp = require('./session-tmp');
 const { blankData, dropHeredocs, pieces, split, substitutions } = require('./wait-guard');
 
 const SEE = ' See safe-ops.md in the skill house-rules.';
-const MATCH_SELF = `pkill -f, pgrep -f and killall match your own shell. pgrep -f may only list: nothing in the call may kill or pass its output to an unknown command. Kill only PIDs you recorded at launch (\`cmd & echo $! > "$TMPDIR/pids"\`), or \`kill -- -$PGID\`.${SEE}`;
+const MATCH_SELF = `pkill -f, pgrep -f and killall match your own shell. pgrep -f may only list: nothing in the call may kill or pass its output to a file or an unknown command. Kill only PIDs you recorded at launch (\`cmd & echo $! > "$TMPDIR/pids"\`), or \`kill -- -$PGID\`.${SEE}`;
 const LOOP_SELF = `pgrep -f in a loop matches the loop's own shell, so the wait never ends. Wait on a PID (\`while kill -0 <pid> 2>/dev/null; do sleep 5; done\`), or write the pattern as \`[x]yz\`, which does not match itself.${SEE}`;
 const ROOT_CHECK = `Never get around the root or permission check. Run as a non-root user, or in a container: \`podman run --rm -v "$PWD":/w -w /w <image> <cmd>\`.${SEE}`;
 const KILL_ALONE = `Kill in its own call; only echo, printf, sleep, wait, true, : or another kill may follow it.${SEE}`;
 const UNSET_TMP = (own) => (own ? ` $TMPDIR is not certain in this call: write the folder out, ${own}.` : ' $TMPDIR is unset here, so it expands to nothing: set it first (`export TMPDIR=$(mktemp -d)`).');
 const HOST_PATH = (p, word, own) => `${word === p ? p : `${word} (${p})`} is a host-global path. Write only inside your tree, $TMPDIR (\`mktemp -d\`) or the scratchpad.${/\$\{?TMPDIR\b/.test(word) && !process.env.TMPDIR ? UNSET_TMP(own) : ''}${SEE}`;
+const LEAVES_TMP = (word, own) => `${word} may leave the session folder. After $TMPDIR use plain names only: no other variable, substitution, glob, \`..\` or link. Or write the folder out, ${own}.${SEE}`;
 const LOOSE_RM = (w) => `rm -r on unquoted ${w} can expand anywhere. Quote it and resolve it first, or name the exact path.${SEE}`;
 
 const WRITERS = new Set(['rm', 'rmdir', 'mkdir', 'tee', 'cp', 'mv', 'touch']);
@@ -35,8 +37,8 @@ const DEVICES = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/;
 const VAR = /\$\{(\w+)\}|\$(\w+)/g;
 
 // Shell words of one piece: { text, quoted, bare, parts, redirect }. parts holds each run of
-// quoted or unquoted text; bare marks an unquoted expansion or glob. A `>` target is marked
-// redirect; fd duplications such as 2>&1 are dropped.
+// text with its quote: ' or ", true after a backslash, false for none; bare marks an unquoted
+// expansion or glob. A `>` target is marked redirect; fd duplications such as 2>&1 are dropped.
 function words(piece) {
   const out = [];
   let cur = null;
@@ -62,16 +64,16 @@ function words(piece) {
   };
   for (let i = 0; i < piece.length; i += 1) {
     const c = piece[i];
-    if (quote === '"' && ((c === '$' && piece[i + 1] === '(') || c === '`')) { const j = sub(i); add(piece.slice(i, j + 1), true); i = j; continue; }
-    if (quote) { if (c === quote) quote = ''; else add(c, true); continue; }
-    if (c === '"' || c === "'") { quote = c; add('', true); continue; }
+    if (quote === '"' && ((c === '$' && piece[i + 1] === '(') || c === '`')) { const j = sub(i); add(piece.slice(i, j + 1), quote); i = j; continue; }
+    if (quote) { if (c === quote) quote = ''; else add(c, quote); continue; }
+    if (c === '"' || c === "'") { quote = c; add('', quote); continue; }
     if (c === '\\') { add(piece[i + 1] || '', true); i += 1; continue; }
     if ((c === '$' && piece[i + 1] === '(') || c === '`') { const j = sub(i); add(piece.slice(i, j + 1), false); i = j; continue; }
     if (/\s/.test(c)) { end(); continue; }
     if (c === '>') {
       if (cur && /^[0-9&]*$/.test(cur.text) && !cur.quoted) cur = null; else end();
       if (piece[i + 1] === '>') i += 1;
-      if (piece[i + 1] === '&') { i += 1; while (/[0-9-]/.test(piece[i + 1] || '')) i += 1; continue; }
+      if (piece[i + 1] === '&') { i += 1; if (/[0-9-]/.test(piece[i + 1] || '')) { while (/[0-9-]/.test(piece[i + 1] || '')) i += 1; continue; } }
       redirect = true;
       continue;
     }
@@ -114,11 +116,14 @@ const emptiesTmp = (command) => /(?:^|[\s;&|(])TMPDIR=(?:""|'')?(?=[\s;&|)]|$)|\
 // Commands after which $TMPDIR may differ from the session's export, or that run as someone else.
 const MOVES_TMP = /(?<![\w.-])(?:env|sudo|doas|su|ssh|unset|source|eval|exec)(?![\w.-])|(?:^|[;&|({\n]|\b(?:do|then|else)\s)\s*\.\s/;
 
+// A link made in the call could lead a later write out of the session's folder.
+const LINKS = /(?<![\w.-])ln(?![\w.-])/;
+
 // The session's folder when $TMPDIR surely names it in this call, else ''. Any mention of
 // TMPDIR beyond reading $TMPDIR or ${TMPDIR} is unclear, so it doesn't count.
 function trustedTmp(command, own) {
   const text = dropHeredocs(command).replace(/['"\\]/g, '');
-  return MOVES_TMP.test(text) || /TMPDIR/.test(text.replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, '')) ? '' : own;
+  return MOVES_TMP.test(text) || LINKS.test(text) || /TMPDIR/.test(text.replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, '')) ? '' : own;
 }
 
 // The fields a word expands to, as the shell would: ~ and variables expand, an unset
@@ -152,6 +157,24 @@ const unsetIn = (w, command) => w.parts.some((part) => !part.quoted && [...part.
   .some((m) => !['PWD', 'HOME'].includes(m[1] || m[2]) && process.env[m[1] || m[2]] === undefined && !setHere(m[1] || m[2], command)));
 
 const inside = (p, dir) => { const rel = path.relative(dir, p); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+
+// True when a word that names $TMPDIR is sure to land in the session's folder: nothing else in
+// it expands (the digits of $$ and $! aside, and one plain {a,b} list), and no link on disk leads out.
+function staysInTmp(w, own) {
+  const rest = w.text.replace(/\$TMPDIR\b|\$\{TMPDIR\}|\$[$!]/g, '');
+  if (/[$`]/.test(rest) || w.parts.some((part) => !part.quoted && /[*?[]/.test(part.text))) return false;
+  const text = w.text.replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, own).replace(/\)+$/, ''); // ) closes a subshell.
+  const list = /\{(\w[\w.-]*(?:,\w[\w.-]*)+)\}/.exec(text);
+  const all = list ? list[1].split(',').map((item) => text.replace(list[0], item)) : [text];
+  return all.every((p) => {
+    if (!path.isAbsolute(p) || /[{}]|(?:^|\/)\.\.(?:\/|$)/.test(p)) return false;
+    try {
+      let real = path.resolve(p);
+      while (!fs.lstatSync(real, { throwIfNoEntry: false })) real = path.dirname(real);
+      return inside(path.resolve(p), own) && inside(fs.realpathSync(real), fs.realpathSync(own));
+    } catch { return false; } // A dangling link, or a path that can't be read.
+  });
+}
 
 // True when an absolute path is a host-global location: outside home, temp, the cwd and
 // its git tree. Relative paths are never judged, since a cd earlier in the call moves them.
@@ -205,10 +228,15 @@ function moved(name, args) {
 }
 
 const PGREP_F = /\bpgrep\s+(?:-\w+\s+)*-\w*f\b/;
-// Any mention of a kill, once quotes, backslashes and the probes kill -0 and kill -l are gone.
+// kill -0 tests PIDs and kill -l lists signals; any other option or word makes it a real kill.
+const PID = String.raw`(?:\d+|\$\w+|\$\{\w+\}|\$[$!]|\$\(\s*cat\s+[^\s()\x60;|&<>]+\s*\))`;
+const PROBE = new RegExp(String.raw`^kill\0(?:-0(?:\0${PID})*|-l(?:\0\w+)?)\0?\)*$`);
+const QUIET = String.raw`(?:[ \t]*[\d&]*>[ \t]*(?:&\d|/dev/null))*`;
+const RAW_PROBE = new RegExp(String.raw`\bkill[ \t]+(?:-0(?:[ \t]+(?:${PID}|"${PID}"))*|-l(?:[ \t]+\w+)?)${QUIET}(?=[ \t]*['"]?[ \t]*(?:[;|)\n]|&(?!>)|$))`, 'g');
+// Any mention of a kill, once quotes, backslashes and the probes are gone.
 // It reads data too: a pgrep -f beside the word is unclear, so it is refused.
 const KILL_WORD = /(?<![a-z])(?:p|x|sig|task|ts)?kill/i;
-const mentionsKill = (raw) => KILL_WORD.test(raw.replace(/\bkill\s+-[0l](?=[\s;|&)]|$)/g, '').replace(/['"\\]/g, ''));
+const mentionsKill = (raw) => KILL_WORD.test(raw.replace(RAW_PROBE, '').replace(/['"\\]/g, ''));
 // Commands that only show what they are given, so pgrep output may reach them.
 const SHOWS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'cut', 'tr', 'nl', 'column', 'echo', 'printf', 'ps', 'ls', 'test', '[', '[[']);
 // The rest of what may share a call with captured pgrep output: nothing that takes an action.
@@ -223,15 +251,28 @@ function simple(raw) {
   return { text, list, name: base((list[head(list)] || { text: '' }).text) };
 }
 
+// True when awk has no option but -F and -v, and its program is all here and runs, reads in
+// and writes nothing. @ covers @include, @load and calls by name.
+function awkShows(args) {
+  let k = 0;
+  while (k < args.length && /^-[Fv]/.test(args[k].text)) k += args[k].text.length === 2 ? 2 : 1;
+  const program = args[k];
+  return Boolean(program) && !program.text.startsWith('-') && !/system|getline|[|>@]|\\\n/.test(program.text)
+    && !program.parts.some((part) => part.quoted !== "'" && /(?:^|[^\\])[$`]/.test(part.text));
+}
+
 // True when the command only shows its input. awk and xargs pass when they run nothing else.
-function shows({ text, name }) {
-  if (name === 'awk') return !/system|getline|[|>]|\s-f/.test(text);
+function shows({ text, list, name }) {
+  if (name === 'awk') return awkShows(list.slice(head(list) + 1).filter((w) => !w.redirect));
   if (name === 'xargs') return /^\s*xargs\s+(?:-r\s+|-n\s*\d+\s+)*(?:ps|echo)\s/.test(text);
   return SHOWS.has(name);
 }
 
-// True when every command in the text, substitutions included, only shows or does nothing.
-const harmless = (command) => split(command).every((piece) => { const c = simple(piece.text); return shows(c) || INERT.has(c.name); })
+const toFile = (c) => c.list.some((w) => w.redirect && w.text !== '/dev/null');
+
+// True when every command in the text, substitutions included, only shows or does nothing, and
+// none writes a file, where a later call could read the PIDs.
+const harmless = (command) => split(command).every((piece) => { const c = simple(piece.text); return !toFile(c) && (shows(c) || INERT.has(c.name)); })
   && substitutions(blankData(command)).every((sub) => harmless(inner(sub)));
 
 const inner = (sub) => (sub.startsWith('`') ? sub.slice(1, -1) : sub.slice(2, -1));
@@ -242,7 +283,6 @@ const inner = (sub) => (sub.startsWith('`') ? sub.slice(1, -1) : sub.slice(2, -1
 function captured(command, code) {
   const list = split(command).map((piece) => ({ ...simple(piece.text), sep: piece.sep, holds: PGREP_F.test(blankData(piece.text)) }));
   if (GROUP_OUT.test(code) || (code.includes('<<') && list.some((c) => SHELLS.test(c.name)))) return true;
-  const toFile = (c) => c.list.some((w) => w.redirect && !DEVICES.test(w.text));
   return list.some((c, k) => {
     if (!c.holds) return false;
     if (toFile(c) || !(c.name === 'pgrep' || SHELLS.test(c.name) || shows(c))) return true;
@@ -306,8 +346,8 @@ function judge(raw, cwd, depth, tmp, top = raw) {
   const names = parsed.map((list) => {
     const at = head(list);
     const name = base((list[at] || { text: '' }).text);
-    // kill -0 tests a PID and kill -l lists signals: neither ends anything.
-    return name === 'kill' && ['-0', '-l'].includes((list[at + 1] || { text: '' }).text) ? 'kill-probe' : name;
+    const line = ['kill', ...list.slice(at + 1).filter((w) => !w.redirect).map((w) => w.text)].join('\0');
+    return name === 'kill' && PROBE.test(line) ? 'kill-probe' : name;
   });
   // A kill may end a chain (`sleep 5 && kill $!`); only harmless commands may follow it.
   const firstKill = names.findIndex((n) => n === 'kill' || n === 'pkill');
@@ -329,6 +369,7 @@ function judge(raw, cwd, depth, tmp, top = raw) {
     // mv deletes its sources, so only its destination may use the session's folder.
     const deletes = (w) => !w.redirect && (name === 'rm' || name === 'rmdir' || (name === 'mv' && w !== dest));
     for (const w of targets) {
+      if (tmp.trusted && !deletes(w) && /\$(?:TMPDIR\b|\{TMPDIR\})/.test(w.text) && !staysInTmp(w, tmp.own)) return LEAVES_TMP(w.text, tmp.own);
       const bad = (fields(w, cwd, command, deletes(w) ? '' : tmp.trusted) || []).find((p) => hostGlobal(p, cwd));
       if (bad) return HOST_PATH(bad, w.text, tmp.own);
     }

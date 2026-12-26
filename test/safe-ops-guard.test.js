@@ -214,6 +214,38 @@ test('kill -0 and kill -l are probes; a real kill beside them is judged as befor
   each(2, ['kill -0 1 && kill 1; npm test', 'kill 1; kill -0 1 && npm test', 'kill -9 1; npm test', 'kill -s 0 1; npm test', 'kill -01 1; npm test']);
 });
 
+test('a probe holds only PID words; another option or a kill inside makes it a kill', () => {
+  each(0, [
+    'kill -0 $PID 2>/dev/null && echo up; tail log', 'kill -0 $(cat $S/x.pid) && echo alive; ls', 'kill -0 "$(cat "$S/x.pid")" && ls', 'kill -0 $! "${P}" 12; ls',
+    '(kill -0 $PID) && ls', 'kill -l 9; ls', 'kill -l TERM; ls', 'pgrep -af x; kill -0 $P 2>/dev/null && echo up', "pgrep -af x; sh -c 'kill -0 1'",
+  ]);
+  each(2, [
+    'kill -0 -n 9 $$; ls', 'kill -0 -s KILL 1; ls', 'kill -0 -9 1; ls', 'kill -0 -- -1; ls', 'kill -0 1 2>/dev/null -9 1; ls', 'kill -l -s KILL 1; ls', 'kill -l 9 1; ls',
+    'kill -0 $(kill -9 1); ls', 'kill -0 $(cat $(kill -9 1)); ls', 'kill -0 `kill -9 1`; ls', 'kill -0 "1 -9"; ls', 'kill -0\\ 1; ls',
+    'pgrep -f x; kill -0 -n 9 1', 'pgrep -f x; kill -0 1 >/dev/null -9 1', 'pgrep -f x; kill -0 1 &>/dev/null -9 1', 'pgrep -f x; kill -0 1"" -9 1',
+  ]);
+});
+
+test('pgrep -f output, or a variable holding it, never goes to a real file', () => {
+  each(0, ['pgrep -af "a|b" | head', 'pgrep -f x | wc -l', 'pgrep -f x >/dev/null 2>&1 && echo up', 'pgrep -f x >&2', 'P=$(pgrep -f x 2>/dev/null); echo "$P" >&2', 'npm test > log; pgrep -af x']);
+  each(2, [
+    'pgrep -f x > p.txt', 'pgrep -f x >> p.txt', 'pgrep -f x >& p.txt', 'pgrep -f x &> p.txt', 'pgrep -f x >| p.txt', 'pgrep -f x | head -1 > p.txt', '{ pgrep -f x; } > p.txt',
+    'if true; then pgrep -f x; fi > p.txt', 'echo $(pgrep -f x) > p.txt', 'P=$(pgrep -f x); echo $P > p.txt', 'P=$(pgrep -f x); echo $(echo $P > p.txt)',
+    'for p in $(pgrep -f x); do echo $p; done > p.txt', 'P=$(pgrep -f x); echo $P | tee p.txt',
+  ]);
+});
+
+test('awk beside pgrep -f takes only -F and -v and a program that is readable here', () => {
+  each(0, [
+    "pgrep -af x | awk '{print $1}'", "pgrep -af x | awk -F: '{print $1}'", "pgrep -af x | awk -F '|' '{print $1}'", "pgrep -af x | awk -v me=$$ '$1 != me {print $1}'",
+    'pgrep -af x | awk "{print \\$1}"',
+  ]);
+  each(2, [
+    'awk -f a.awk', 'awk -fa.awk', 'awk --file=a.awk', 'awk --file a.awk', 'awk -E a.awk', 'awk --exec a.awk', "awk '@include \"a\"'", "awk '@load \"a\"'", "awk -i a '{print}'", "awk -e '{print}'",
+    'awk -F: "-f" a.awk', "awk '{sys''tem(\"id\")}'", "awk '{sys\\\ntem(\"id\")}'", 'awk "$P"', 'awk "$(cat a.awk)"', 'awk $P',
+  ].map((awk) => `pgrep -f x | ${awk}`));
+});
+
 // The session's own temp folder, as session-context.js makes it, under a fake temp root.
 const posix = { skip: !process.getuid };
 const SID = '0b1c2d3e-aaaa-4bbb-8ccc-1234567890ab';
@@ -235,6 +267,30 @@ test('with TMPDIR unset, writes to $TMPDIR pass when the session folder is ours'
     'npm test 2>&1 | tee $TMPDIR/log', 'npm test > "$TMPDIR/log" 2>&1', 'node a.mjs & echo $! > "$TMPDIR/pids"', "sh -c 'echo hi > $TMPDIR/x'",
     "cat > $TMPDIR/n.md <<'EOF'\nsudo env unset TMPDIR=\nEOF", 'cp .env.example $TMPDIR/x',
   ]) assert.strictEqual(go(command).status, 0, `${command}: ${go(command).stderr}`);
+}));
+
+test('a $TMPDIR write holds no other expansion and stays in the session folder', posix, () => withSession((go, dir) => {
+  for (const command of [
+    'mkdir -p $TMPDIR/shots', "cat > $TMPDIR/e.py <<'E'\nprint(1)\nE", 'cmd > $TMPDIR/d.log 2>&1 & echo $! > $TMPDIR/d.pid', '(echo hi > $TMPDIR/x)', 'echo hi > $TMPDIR/$$.log', 'mkdir -p $TMPDIR/{a,b.c}/d',
+  ]) assert.strictEqual(go(command).status, 0, `${command}: ${go(command).stderr}`);
+  for (const command of [
+    'echo hi > $TMPDIR/$(echo ../../..)/x', 'echo hi > "$TMPDIR/$(echo ../../..)/x"', 'echo hi > $TMPDIR/`echo ../../..`/x', 'echo hi > $TMPDIR/${X:-../../..}/x', 'echo hi > ${TMPDIR}/${X}/x',
+    'echo hi > $TMPDIR/$DAMI_UNSET/x', 'X=../../..; echo hi > $TMPDIR/$X/x', 'read -r a X; touch $TMPDIR/$X/x', "echo hi > $TMPDIR/$'\\x2e\\x2e'/x",
+    'echo hi > $TMPDIR/../x', 'touch $TMPDIR/..', 'mkdir $TMPDIR-x', 'mkdir $TMPDIR/{../../..,a}/x', 'mkdir $TMPDIR/{.,}{.,}/x', 'touch $TMPDIR/*/x', 'cp a $TMPDIR/$(echo ..)/x',
+  ]) assert.strictEqual(go(command).status, 2, command);
+  assert.ok(go('echo hi > $TMPDIR/$(date).log').stderr.includes(dir), 'the refusal names the folder');
+}));
+
+test('a $TMPDIR write through a link, or beside ln, is refused', posix, () => withSession((go, dir) => {
+  fs.symlinkSync('/', path.join(dir, 'root'));
+  fs.symlinkSync('/dami-no-such-file', path.join(dir, 'dangling'));
+  fs.mkdirSync(path.join(dir, 'real'));
+  fs.symlinkSync(path.join(dir, 'real'), path.join(dir, 'near'));
+  for (const command of ['echo hi > $TMPDIR/real/x', 'echo hi > $TMPDIR/near/a/b']) assert.strictEqual(go(command).status, 0, command);
+  for (const command of [
+    'echo hi > $TMPDIR/root/x', 'mkdir -p "$TMPDIR/root/a/b"', 'mkdir $TMPDIR/{real,root}/x', 'echo hi > $TMPDIR/dangling', '(echo hi > $TMPDIR/dangling)', 'echo hi > $TMPDIR/root/../x',
+    'ln -s / $TMPDIR/l; echo hi > $TMPDIR/l/x', '/bin/ln -s / $TMPDIR/l && touch $TMPDIR/l/x', "sh -c 'l\"n\" -s / $TMPDIR/l'; touch $TMPDIR/l/x",
+  ]) assert.strictEqual(go(command).status, 2, command);
 }));
 
 test('rm, rmdir and mv sources on $TMPDIR stay refused while TMPDIR is unset', posix, () => withSession((go, dir) => {
