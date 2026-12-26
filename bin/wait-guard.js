@@ -6,7 +6,7 @@
 // Plugin PreToolUse hooks also fire inside Claude Code subagents [observed]: a subagent's
 // unbounded poll loop was refused with this message when the plugin loaded via --plugin-dir.
 const CHUNK_S = 240;
-const MESSAGE = 'Split the wait: no call may block over 4 minutes. On Claude Code use the Monitor tool with an until-loop (load it first: ToolSearch select:Monitor; if absent, use run_in_background); elsewhere timeout 240 sh -c "until ...; do sleep 15; done", then re-check.';
+const MESSAGE = 'Split the wait: no call may block over 4 minutes. On Claude Code use the Monitor tool with an until-loop (load it first: ToolSearch select:Monitor; if absent, use run_in_background); elsewhere timeout 200 sh -c "until ...; do sleep 15; done", then re-check.';
 // A quoted string right after `sh -c` (bash, zsh, -lc...) is shell that runs; any other
 // quoted string is data, such as a commit message or a `node -e` script.
 const SHELL_C = /\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\w*\s+$/;
@@ -167,8 +167,9 @@ function blankData(command) {
 }
 
 // Splits at ; && || | & and newlines outside quotes and substitutions, so each piece is
-// one command. Redirections such as 2>&1 and &> stay whole.
-function pieces(command) {
+// one command. Redirections such as 2>&1 and &> stay whole. Each entry is { text, sep },
+// where sep is the separator that ended it: |& counts as |, and the last one has ''.
+function split(command) {
   const out = [];
   let cur = '';
   let quote = '';
@@ -180,16 +181,19 @@ function pieces(command) {
     if (c === '"' || c === "'") { quote = c; cur += c; continue; }
     const background = c === '&' && command[i + 1] !== '&' && command[i + 1] !== '>' && !/[<>]/.test(command[i - 1] || '');
     if (c === ';' || c === '\n' || c === '|' || background || (c === '&' && command[i + 1] === '&')) {
-      out.push(cur);
+      const twice = c !== ';' && c !== '\n' && command[i + 1] === c;
+      out.push({ text: cur, sep: twice ? c + c : c });
       cur = '';
-      if (c !== ';' && c !== '\n' && command[i + 1] === c) i += 1;
+      if (twice || (c === '|' && command[i + 1] === '&')) i += 1;
       continue;
     }
     cur += c;
   }
-  out.push(cur);
+  out.push({ text: cur, sep: '' });
   return out;
 }
+
+const pieces = (command) => split(command).map((piece) => piece.text);
 
 // True when the piece runs under `timeout <240s or less>`, which bounds that piece only.
 function capped(rest) {
@@ -251,4 +255,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { verdict, blankData, dropHeredocs, pieces, substitutions };
+module.exports = { verdict, blankData, dropHeredocs, pieces, split, substitutions };

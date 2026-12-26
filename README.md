@@ -174,9 +174,9 @@ The Claude Code plugin adds hooks that make a few prose rules mechanical. Each i
 
 | Hook | When | What it does |
 |---|---|---|
-| `session-context.js` | Session start | Injects the routing map, your prefs, this machine's name, and a `git restore` line when a WIP checkpoint holds work the tree lost |
+| `session-context.js` | Session start | Injects the routing map, your prefs, this machine's name, and a `git restore` line when a WIP checkpoint holds work the tree lost. Where `TMPDIR` is unset (Linux, macOS), gives the session a private temp folder and clears ones untouched for 7 days |
 | `wait-guard.js` | Before Bash | Refuses a call that would block for more than 4 minutes, so the prompt cache stays warm |
-| `safe-ops-guard.js` | Before Bash | Refuses `pkill -f`/`pgrep -f`/`killall` (they match the agent's own shell), `IS_SANDBOX=` and `--dangerously-skip-permissions`, a kill chained to other commands, writes to host-global paths such as `/etc` or `/chk`, and `rm -r` on an unquoted variable. Rules: `safe-ops.md` in `house-rules`. `DAMI_SAFE_OPS=0` turns it off |
+| `safe-ops-guard.js` | Before Bash | Refuses `pkill -f`/`killall` and any `pgrep -f` that does more than list (they match the agent's own shell), `IS_SANDBOX=` and `--dangerously-skip-permissions`, a kill chained to other commands, writes to host-global paths such as `/etc` or `/chk`, and `rm -r` on an unquoted variable. Rules: `safe-ops.md` in `house-rules`. `DAMI_SAFE_OPS=0` turns it off |
 | `show-guard.js` | Before an artifact tool | When your prefs have a `show:` line, refuses publishing a host artifact and names your share command. Reading, opening and deleting still work |
 | `stop-check.js` | Stop | Asks once for the status shape when work still runs and the message has no `Done:` line, and for raw URLs when a GitHub link hides behind markdown text. `DAMI_STOP_CHECK=0` turns it off |
 | `checkpoint.js` | Stop, compaction, session end | Saves uncommitted work, new files included, as a commit under `refs/dami/wip/<branch>`. The worktree, the index and the branch are untouched, and nothing is pushed |

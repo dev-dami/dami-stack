@@ -115,3 +115,98 @@ test('no restore line once HEAD moves to another commit, even one with an older 
   assert.ok(!run(dir).includes('WIP checkpoint'), 'checkpoint parent is not HEAD, no line');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// A fake temp root: with TMPDIR unset, os.tmpdir() reads TMP.
+const posix = { skip: !process.getuid };
+const SID = '0b1c2d3e-aaaa-4bbb-8ccc-1234567890ab';
+function tempRoot() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dami-st-')));
+  const parent = path.join(root, `dami-${process.getuid()}`);
+  const envFile = path.join(root, 'env.sh');
+  const start = (id = SID, extra = {}) => {
+    const env = { ...process.env, HOME: root, DAMI_RUN: '', TMP: root, CLAUDE_ENV_FILE: envFile, ...extra };
+    if (!('TMPDIR' in extra)) delete env.TMPDIR;
+    const r = spawnSync(process.execPath, [HOOK], { cwd: root, env, input: JSON.stringify({ session_id: id }), encoding: 'utf8' });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.ok(extra.DAMI_RUN || r.stdout.includes('Machine: '), 'the context still prints');
+    return fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '';
+  };
+  return { root, parent, dir: path.join(parent, SID), envFile, start, done: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
+
+test('session start makes a private temp folder and exports it once', posix, () => {
+  const t = tempRoot();
+  const line = `export TMPDIR="\${TMPDIR:-${t.dir}}"\n`;
+  fs.writeFileSync(t.envFile, 'export A=1'); // Another hook's line, with no newline.
+  assert.strictEqual(t.start(), `export A=1\n${line}`);
+  for (const dir of [t.parent, t.dir]) assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o700);
+  fs.writeFileSync(path.join(t.dir, 'keep'), '');
+  assert.strictEqual(t.start(), `export A=1\n${line}`, 'a resume adds nothing');
+  assert.ok(fs.existsSync(path.join(t.dir, 'keep')));
+  const sh = (env) => spawnSync('bash', ['-c', `. "${t.envFile}"; printf %s "$TMPDIR"`], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' }).stdout;
+  assert.strictEqual(sh({}), t.dir);
+  assert.strictEqual(sh({ TMPDIR: '/tmp/own' }), '/tmp/own');
+  t.done();
+});
+
+test('no temp folder when TMPDIR is set, the env file is missing or the session id is not plain', posix, () => {
+  const t = tempRoot();
+  t.start(SID, { TMPDIR: t.root });
+  t.start(SID, { CLAUDE_ENV_FILE: '' });
+  for (const id of ['../x', '..', 'a/b', '$(id)', '', null, 7]) t.start(id);
+  assert.ok(!fs.existsSync(t.parent));
+  assert.ok(!fs.existsSync(t.envFile));
+  t.done();
+});
+
+test('a temp folder that is a symlink, open to others or someone else\'s is refused', posix, () => {
+  for (const which of ['parent', 'dir']) {
+    for (const how of ['symlink', 'open', 'owner']) {
+      if (how === 'owner' && process.getuid() !== 0) continue;
+      const t = tempRoot();
+      if (which === 'dir') fs.mkdirSync(t.parent, { mode: 0o700 });
+      const other = path.join(t.root, 'other');
+      fs.mkdirSync(other, { mode: 0o700 });
+      if (how === 'symlink') fs.symlinkSync(other, t[which]);
+      else fs.mkdirSync(t[which], { mode: 0o700 });
+      if (how === 'open') fs.chmodSync(t[which], 0o750);
+      if (how === 'owner') fs.chownSync(t[which], 12345, 12345);
+      assert.strictEqual(t.start(), '', `${which} ${how}`);
+      assert.deepStrictEqual(fs.readdirSync(other), []);
+      t.done();
+    }
+  }
+});
+
+test('a failed export leaves no temp folder for the guard to trust', posix, () => {
+  const t = tempRoot();
+  t.start(SID, { CLAUDE_ENV_FILE: t.root }); // A folder: the append fails.
+  assert.ok(!fs.existsSync(t.dir));
+  t.done();
+});
+
+test('session start clears sibling folders untouched for 7 days, and only those', posix, () => {
+  const t = tempRoot();
+  const old = new Date(Date.now() - 8 * 86400 * 1000);
+  const age = (...files) => files.forEach((f) => fs.lutimesSync(f, old, old));
+  const outside = path.join(t.root, 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'f'), '');
+  fs.mkdirSync(t.parent, { mode: 0o700 });
+  const at = (...p) => path.join(t.parent, ...p);
+  for (const name of ['stale', 'live', 'fresh', 'not plain', SID]) {
+    fs.mkdirSync(at(name, 'sub'), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(at(name, 'sub', 'f'), '');
+  }
+  fs.symlinkSync(outside, at('stale', 'link'));
+  fs.symlinkSync(outside, at('linked'));
+  age(path.join(outside, 'f'), outside, at('stale', 'link'), at('linked'));
+  for (const name of ['stale', 'not plain', SID]) age(at(name, 'sub', 'f'), at(name, 'sub'), at(name));
+  age(at('live', 'sub'), at('live')); // Its file is new.
+  t.start();
+  assert.deepStrictEqual(fs.readdirSync(t.parent).sort(), [SID, 'fresh', 'linked', 'live', 'not plain'].sort());
+  assert.ok(fs.existsSync(path.join(outside, 'f')));
+  assert.ok(fs.existsSync(path.join(t.dir, 'sub', 'f')), 'its own folder stays, however old');
+  assert.ok(Date.now() - fs.statSync(t.dir).mtimeMs < 60000, 'a resume counts as use');
+  t.done();
+});
