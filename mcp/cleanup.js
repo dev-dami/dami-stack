@@ -124,13 +124,14 @@ function inspectTree(treePath, opts) {
   const st = git(tree, ['status', '--porcelain=v1', '-z', '--ignored=matching', '--untracked-files=normal']);
   if (!st.ok) return k('git status failed');
   const rebuild = [];
+  let soft = null; // Why the tree itself must stay; its rebuildable folders may still go (slim).
   for (const line of st.out.split('\0').filter(Boolean)) {
     const rel = line.slice(3);
-    if (!line.startsWith('!! ')) return k('uncommitted changes');
+    if (!line.startsWith('!! ')) { soft = soft || 'uncommitted changes'; continue; }
     const base = path.basename(rel);
     if (rel.endsWith('/') && REBUILDABLE.includes(base)) rebuild.push(rel.replace(/\/$/, ''));
     else if (!rel.endsWith('/') && (base === 'next-env.d.ts' || base.endsWith('.tsbuildinfo'))) continue;
-    else return k(`ignored file kept: ${rel}`);
+    else soft = soft || `ignored file kept: ${rel}`;
   }
   for (const f of IN_PROGRESS) {
     if (fs.existsSync(path.join(gitDir, f))) return k(`${f.replace(/_HEAD$/, '').toLowerCase()} in progress`);
@@ -141,7 +142,7 @@ function inspectTree(treePath, opts) {
   else {
     const refs = git(tree, ['for-each-ref', '--contains', 'HEAD', '--count=1', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']);
     if (!refs.ok) return k('git refs failed');
-    if (!refs.out.trim()) return k('detached HEAD with commits no branch has');
+    if (!refs.out.trim()) soft = soft || 'detached HEAD with commits no branch has';
   }
 
   // Nothing alive in it, and quiet for a while.
@@ -151,7 +152,26 @@ function inspectTree(treePath, opts) {
   const idle = (now - lastSeen) / 3600000;
   if (idle < hours) return k(`active ${idle.toFixed(1)} h ago`);
 
+  if (soft) return slimVerdict(tree, soft, rebuild, bytes, opts);
   return { remove: true, reason: `finished and clean, idle ${idle.toFixed(0)} h`, bytes, tree, main, branch, rebuild };
+}
+
+// A tree kept for its work can still shed rebuildable folders that hold no tracked file.
+function slimVerdict(tree, reason, rebuild, bytes, opts) {
+  const dirs = [];
+  for (const rel of rebuild) {
+    try {
+      const p = path.join(tree, rel);
+      const st = fs.lstatSync(p);
+      if (!st.isDirectory() || st.isSymbolicLink() || !real(p).startsWith(tree + path.sep)) continue;
+      const tracked = git(tree, ['ls-files', '--', rel]);
+      if (!tracked.ok || tracked.out.trim()) continue;
+      dirs.push(rel);
+    } catch { /* leave it */ }
+  }
+  if (!dirs.length) return keep(reason, bytes);
+  const slimBytes = opts.size === false ? 0 : dirs.reduce((n, rel) => n + sizeOf(path.join(tree, rel)), 0);
+  return { remove: false, slim: true, reason: `${reason}; can shed ${dirs.join(', ')}`, bytes, slimBytes, tree, rebuild: dirs };
 }
 
 function deleteRebuildable(info) {
@@ -242,18 +262,22 @@ function clean({ apply = false, hours = 24, root, repo, manual = true } = {}) {
   for (const item of discover({ root, repo })) {
     const info = judge(item, { hours, manual });
     const row = { item, info, result: null };
-    if (apply && info.remove) {
+    if (apply && info.slim) {
+      try { deleteRebuildable(info); row.result = { slimmed: true, removed: false }; } catch (err) { row.result = { removed: false, error: err.message }; }
+    } else if (apply && info.remove) {
       row.result = remove(info);
       if (info.main) mains.add(info.main);
     }
     rows.push(row);
   }
   for (const m of mains) git(m, ['worktree', 'prune']);
-  const freed = rows.filter((r) => r.result && r.result.removed).reduce((n, r) => n + r.info.bytes, 0);
+  const freed = rows.filter((r) => r.result && r.result.removed).reduce((n, r) => n + r.info.bytes, 0)
+    + rows.filter((r) => r.result && r.result.slimmed).reduce((n, r) => n + r.info.slimBytes, 0);
   return {
     rows,
     total: rows.reduce((n, r) => n + r.info.bytes, 0),
     removable: rows.filter((r) => r.info.remove).reduce((n, r) => n + r.info.bytes, 0),
+    slimmable: rows.filter((r) => r.info.slim).reduce((n, r) => n + r.info.slimBytes, 0),
     freed,
   };
 }

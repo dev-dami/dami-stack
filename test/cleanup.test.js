@@ -89,13 +89,16 @@ test('keep: modified, staged or untracked files', () => {
   const r = repo();
   const a = tree(r);
   fs.writeFileSync(path.join(a, 'a.txt'), 'changed');
+  backdate(r, a);
   keeps(a, /uncommitted/);
   const b = tree(r);
   fs.writeFileSync(path.join(b, 'new.txt'), 'x');
   git(b, 'add', 'new.txt');
+  backdate(r, b);
   keeps(b, /uncommitted/);
   const c = tree(r);
   fs.writeFileSync(path.join(c, 'loose.txt'), 'x');
+  backdate(r, c);
   keeps(c, /uncommitted/);
 });
 
@@ -250,6 +253,7 @@ test('a symlinked node_modules is kept and its target is never touched', () => {
   fs.mkdirSync(outside);
   fs.writeFileSync(path.join(outside, 'precious.txt'), 'keep me');
   fs.symlinkSync(outside, path.join(t, 'node_modules'));
+  backdate(r, t);
   keeps(t, /ignored file kept/);
   assert.ok(fs.existsSync(path.join(outside, 'precious.txt')));
 });
@@ -370,6 +374,89 @@ test('a sweep that throws does not fail the ask', () => {
     process.env.PATH = saved.PATH;
     if (saved.HOST === undefined) delete process.env.DAMI_HOST_CHECK; else process.env.DAMI_HOST_CHECK = saved.HOST;
   }
+});
+
+function dirty(r, name, opts) {
+  const t = tree(r, name);
+  fs.mkdirSync(path.join(t, 'node_modules'));
+  fs.writeFileSync(path.join(t, 'node_modules', 'x.js'), 'x');
+  fs.writeFileSync(path.join(t, '.env'), 'S=1');
+  fs.writeFileSync(path.join(t, 'a.txt'), 'edited');
+  backdate(r, t);
+  return t;
+}
+
+test('slim: dry run changes nothing; --apply drops node_modules and keeps edits, .env and branch', () => {
+  const r = repo();
+  const hub = hubWith({ r1: 'done' });
+  const t = hubTree(r, hub, 'r1');
+  fs.mkdirSync(path.join(t, 'node_modules'));
+  fs.writeFileSync(path.join(t, 'node_modules', 'x.js'), 'x'.repeat(5000));
+  fs.writeFileSync(path.join(t, '.env'), 'S=1');
+  fs.writeFileSync(path.join(t, 'a.txt'), 'edited');
+  backdate(r, t);
+  const info = ok(t, { run: { status: 'done' } });
+  assert.strictEqual(info.remove, false);
+  assert.strictEqual(info.slim, true);
+  assert.deepStrictEqual(info.rebuild, ['node_modules']);
+  const dry = cleanup.clean({ apply: false, root: process.env.DAMI_HUB_DIR });
+  assert.ok(dry.slimmable > 0);
+  assert.ok(fs.existsSync(path.join(t, 'node_modules')), 'dry run slimmed');
+  const out = cleanup.clean({ apply: true, root: process.env.DAMI_HUB_DIR });
+  assert.ok(out.freed > 0);
+  assert.ok(!fs.existsSync(path.join(t, 'node_modules')));
+  assert.strictEqual(fs.readFileSync(path.join(t, 'a.txt'), 'utf8'), 'edited');
+  assert.strictEqual(fs.readFileSync(path.join(t, '.env'), 'utf8'), 'S=1');
+  assert.ok(git(r, 'branch', '--list', `dami/${path.basename(hub)}-r1`));
+});
+
+test('slim: a tracked dist stays; a symlinked node_modules stays', () => {
+  const r = repo();
+  fs.mkdirSync(path.join(r, 'dist'));
+  fs.writeFileSync(path.join(r, 'dist', 'k.js'), 'k');
+  git(r, 'add', '-f', 'dist');
+  git(r, 'commit', '-q', '-m', 'dist');
+  const t = tree(r);
+  fs.writeFileSync(path.join(t, 'dist', 'k.js'), 'changed'); // dirty, so the tree is kept
+  backdate(r, t);
+  const a = ok(t);
+  assert.ok(!a.slim, 'tracked dist must not be slimmed');
+  const t2 = tree(r);
+  const outside = path.join(tmp, 'outside-3');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(t2, 'node_modules'));
+  fs.writeFileSync(path.join(t2, 'a.txt'), 'edit');
+  backdate(r, t2);
+  assert.ok(!ok(t2).slim);
+});
+
+test('slim: an active tree, a live run and an in-progress merge are not slimmed', () => {
+  const r = repo();
+  const live = dirty(r);
+  assert.ok(!ok(live, { run: { status: 'running', started: Date.now() } }).slim);
+  const fresh = dirty(r);
+  fs.utimesSync(fresh, new Date(), new Date());
+  assert.ok(!ok(fresh).slim);
+  const merging = dirty(r);
+  const gd = git(merging, 'rev-parse', '--path-format=absolute', '--git-dir');
+  fs.writeFileSync(path.join(gd, 'MERGE_HEAD'), git(merging, 'rev-parse', 'HEAD'));
+  assert.ok(!ok(merging).slim);
+  const locked = dirty(r);
+  git(r, 'worktree', 'lock', locked);
+  assert.ok(!ok(locked).slim);
+});
+
+test('slim: the automatic sweep never slims', () => {
+  const r = repo();
+  const hub = hubWith({ r1: 'done' });
+  const t = hubTree(r, hub, 'r1');
+  fs.mkdirSync(path.join(t, 'node_modules'));
+  fs.writeFileSync(path.join(t, 'a.txt'), 'edited');
+  backdate(r, t);
+  assert.ok(ok(t).slim);
+  cleanup.sweep(hub);
+  assert.ok(fs.existsSync(path.join(t, 'node_modules')));
+  assert.ok(fs.existsSync(t));
 });
 
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
