@@ -33,6 +33,13 @@ function finish(fields) {
 // A reply that starts with BLOCKED: is the agent saying it could not do the task.
 const blocked = (reply) => (/^BLOCKED:/.test(reply) ? reply.replace(/^BLOCKED:\s*/, '') : null);
 
+// The part of a reply that is stored: its end, or its start when it is a BLOCKED reply, so a
+// long one still counts as blocked. head is given when text may have lost its start.
+function clip(text, head = text) {
+  const start = stripAnsi(head).trim();
+  return blocked(start) === null ? stripAnsi(text).trim().slice(-MAX_REPLY) : start.slice(0, MAX_REPLY);
+}
+
 // After the process group is dead: save what an isolated write run left, then record the end.
 function endRun(run, status, error, reply) {
   const saved = salvage(dir, run, id, status);
@@ -71,7 +78,7 @@ function main() {
   let ending = false;
   const replyText = () => {
     const fromFile = replyFile && fs.existsSync(replyFile) ? fs.readFileSync(replyFile, 'utf8') : '';
-    return stripAnsi(fromFile || out.tail()).trim().slice(-MAX_REPLY);
+    return fromFile ? clip(fromFile) : clip(out.tail(), out.head());
   };
   // Ends the group, then saves leftover work: the group must be dead before git reads the tree.
   const endEarly = async (status, error) => {
@@ -168,7 +175,7 @@ function remote() {
   child.on('close', (code) => {
     clearTimeout(timer);
     clearInterval(stopWatch);
-    const reply = stripAnsi(out).trim().slice(-MAX_REPLY);
+    const reply = clip(out);
     const fields = { reply };
     if (code === 0 && run.mode === 'write') {
       try {

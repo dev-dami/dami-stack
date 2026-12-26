@@ -18,6 +18,12 @@ const fs = require('fs');
 let input = '';
 process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
+  if (input.includes('please block long')) {
+    const text = 'BLOCKED: no shell here ' + 'x'.repeat(70000);
+    if (input.includes('long-file')) fs.writeFileSync(process.argv.find((a) => a.endsWith('reply.txt')), text);
+    else process.stdout.write(text);
+    return;
+  }
   if (input.includes('please block')) { console.log('BLOCKED: no shell here'); return; }
   const pidfile = (input.match(/pidfile=(\\S+)/) || [])[1];
   const g = (...a) => execFileSync('git', ['-c', 'user.name=agent', '-c', 'user.email=a@b', ...a], { stdio: 'ignore' });
@@ -245,4 +251,153 @@ test('a BLOCKED finish states its reason once in the hub message', async () => {
   const msgs = fs.readdirSync(root).flatMap((d) => { try { return JSON.parse(fs.readFileSync(path.join(root, d, 'state.json'), 'utf8')).messages; } catch { return []; } });
   const msg = msgs.find((m) => m.from === 'hub' && /BLOCKED/.test(m.text)).text;
   assert.strictEqual(msg.split('no shell here').length - 1, 1, msg);
+});
+
+// Calls salvage on a worktree laid out as the hub does it, without running an agent.
+function leftover(name, prepare) {
+  const { salvage } = require('../mcp/salvage');
+  const cwd = repo(name);
+  const hubDir = path.join(tmp, `${name}-hub`);
+  const tree = path.join(hubDir, 'worktrees', 'r1');
+  git(cwd, 'worktree', 'add', '-q', '-b', 'dami/r1', tree);
+  const g = (...a) => git(tree, '-c', 'user.name=agent', '-c', 'user.email=a@b', ...a);
+  const write = (file, text) => fs.writeFileSync(path.join(tree, file), text);
+  const start = git(tree, 'rev-parse', 'HEAD');
+  prepare({ cwd, tree, g, write });
+  const run = { cwd: tree, isolated: true, mode: 'write', branch: 'dami/r1', start };
+  return { cwd, tree, start, lock: path.join(git(tree, 'rev-parse', '--absolute-git-dir'), 'index.lock'), save: () => salvage(hubDir, run, 'r1', 'timed-out') };
+}
+const posixOnly = { skip: process.platform === 'win32' && 'POSIX shell and signals' };
+
+test('no hook runs during a salvage', posixOnly, () => {
+  const { cwd, start, save } = leftover('h1', ({ cwd: main, write }) => {
+    for (const hook of ['pre-commit', 'commit-msg', 'post-commit', 'reference-transaction', 'post-index-change']) {
+      fs.writeFileSync(path.join(main, '.git', 'hooks', hook), `#!/bin/sh\necho ${hook} >> "${path.join(tmp, 'hooks-ran')}"\n`, { mode: 0o755 });
+    }
+    write('wip.txt', 'w');
+  });
+  fs.rmSync(path.join(tmp, 'hooks-ran'), { force: true });
+  assert.strictEqual(save().salvaged, true);
+  assert.notStrictEqual(git(cwd, 'rev-parse', 'dami/r1'), start);
+  assert.ok(!fs.existsSync(path.join(tmp, 'hooks-ran')), 'a hook ran');
+});
+
+test('a git filter that never returns: the run still finishes, the tree is as it was, nothing is left behind', posixOnly, async () => {
+  const cwd = repo('h2');
+  const pidfile = path.join(tmp, 'filter-pid');
+  fs.writeFileSync(path.join(cwd, '.gitattributes'), 'wip.txt filter=stuck\n');
+  git(cwd, 'add', '-A'); git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'attributes');
+  git(cwd, 'config', 'filter.stuck.clean', `echo $$ > "${pidfile}"; exec sleep 60`);
+  process.env.DAMI_GIT_TIMEOUT_MS = '1500';
+  const hub = connect(cwd);
+  delete process.env.DAMI_GIT_TIMEOUT_MS;
+  await hub.ready;
+  const r = await hub.call('team_ask', { to: 'codex', mode: 'write', isolate: true, timeout_minutes: 0.05, message: 'please edit' });
+  const run = await finished(hub, r.id).finally(() => hub.close());
+  assert.strictEqual(run.status, 'timed-out');
+  assert.match(run.error, /Could not save unfinished edits \(git: git add timed out after 1\.5 s\); the folder was left as it is\. 1 commit is on/);
+  assert.ok(!run.salvaged);
+  assert.strictEqual(git(run.folder, 'status', '--porcelain'), '?? wip.txt');
+  const gitDir = git(run.folder, 'rev-parse', '--absolute-git-dir');
+  assert.deepStrictEqual(fs.readdirSync(gitDir).filter((f) => /lock|salvage/.test(f)), []);
+  await until(() => dead(Number(fs.readFileSync(pidfile, 'utf8'))), 5);
+});
+
+test('a lock file left by a killed git is named, and the edits are saved all the same', () => {
+  const { cwd, tree, lock, save } = leftover('h3', ({ write }) => write('wip.txt', 'w'));
+  fs.writeFileSync(lock, '');
+  const saved = save();
+  assert.strictEqual(git(cwd, 'show', 'dami/r1:wip.txt'), 'w');
+  assert.ok(saved.note.includes(`A stopped git left ${lock}`), saved.note);
+  assert.match(saved.note, /index still shows the old state/);
+  assert.ok(fs.existsSync(lock) && fs.existsSync(path.join(tree, 'wip.txt')));
+});
+
+test('staged content that differs from the files is kept on its own branch', () => {
+  const a = leftover('s1', ({ g, write }) => { write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'later'); });
+  const both = a.save();
+  assert.strictEqual(git(a.cwd, 'show', 'dami/r1:a.txt'), 'later');
+  assert.strictEqual(git(a.cwd, 'show', 'dami/r1-staged:a.txt'), 'staged');
+  assert.match(both.note, /on dami\/r1-staged\./);
+  assert.strictEqual(git(a.tree, 'status', '--porcelain'), '');
+
+  const b = leftover('s2', ({ g, write }) => { write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'a'); });
+  const restored = b.save();
+  assert.strictEqual(git(b.cwd, 'show', 'dami/r1-staged:a.txt'), 'staged');
+  assert.strictEqual(git(b.cwd, 'rev-parse', 'dami/r1'), b.start, 'no empty commit');
+  assert.strictEqual(restored.salvaged, true);
+  assert.match(restored.note, /on dami\/r1-staged\./);
+  assert.doesNotMatch(restored.note, /Could not/);
+
+  const c = leftover('s3', ({ g, write }) => { g('checkout', '-q', '--detach'); write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'later'); });
+  c.save();
+  assert.strictEqual(git(c.cwd, 'show', 'dami/r1-staged:a.txt'), 'staged');
+  assert.strictEqual(git(c.cwd, 'show', 'dami/r1-unfinished:a.txt'), 'later');
+  assert.strictEqual(git(c.tree, 'show', ':a.txt'), 'staged', 'the real index is untouched');
+
+  const d = leftover('s4', ({ g, write }) => { write('a.txt', 'staged'); g('add', 'a.txt'); });
+  assert.doesNotMatch(d.save().note, /-staged/, 'plain staged edits need no second branch');
+});
+
+test('an unmerged index keeps every stage', () => {
+  const { cwd, save } = leftover('s5', ({ g, write }) => {
+    g('checkout', '-qb', 'other'); write('a.txt', 'theirs'); g('commit', '-qam', 'theirs');
+    g('checkout', '-q', 'dami/r1'); write('a.txt', 'ours'); g('commit', '-qam', 'ours');
+    try { g('merge', 'other'); } catch { /* conflict */ }
+    write('a.txt', 'half resolved');
+    write('n.txt', 'staged'); g('add', 'n.txt'); write('n.txt', 'later');
+  });
+  const saved = save();
+  const at = (p) => git(cwd, 'show', `dami/r1-staged:${p}`);
+  assert.deepStrictEqual(['stage-1/a.txt', 'stage-2/a.txt', 'stage-3/a.txt', 'stage-0/n.txt'].map(at), ['a', 'ours', 'theirs', 'staged']);
+  assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'half resolved');
+  assert.match(saved.note, /one folder per merge stage, is on dami\/r1-staged\./);
+});
+
+test('if the staged content cannot be kept, the real index is not replaced', () => {
+  const { cwd, tree, start, save } = leftover('s6', ({ cwd: main, g, write }) => {
+    git(main, 'branch', 'dami/r1-staged');
+    write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'later');
+  });
+  const saved = save();
+  assert.match(saved.note, /Could not save unfinished edits \(git: dami\/r1-staged already exists/);
+  assert.strictEqual(git(tree, 'show', ':a.txt'), 'staged');
+  assert.strictEqual(git(cwd, 'rev-parse', 'dami/r1'), start);
+});
+
+test('a BLOCKED reply longer than the stored part still finishes as failed', async (t) => {
+  const hub = connect(repo('b1')); await hub.ready;
+  t.after(() => hub.close());
+  for (const message of ['please block long-stdout', 'please block long-file']) {
+    const r = await hub.call('team_ask', { to: 'codex', message });
+    const run = await finished(hub, r.id);
+    assert.strictEqual(run.status, 'failed', message);
+    assert.match(run.error, /^BLOCKED: no shell here/, message);
+    assert.ok(run.reply.length <= 20000, message);
+  }
+});
+
+test('a long BLOCKED reply from a remote host finishes as failed', posixOnly, async () => {
+  const home = path.join(tmp, 'remote-home');
+  fs.mkdirSync(path.join(home, '.local', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.local', 'bin', 'claude'), '#!/bin/sh\ncat > /dev/null\nprintf "BLOCKED: no shell here "\nhead -c 70000 /dev/zero | tr "\\\\0" x\n', { mode: 0o755 });
+  const ssh = path.join(tmp, 'fake-ssh.js');
+  fs.writeFileSync(ssh, `
+const args = process.argv.slice(2);
+let i = 0;
+while (args[i] && args[i].startsWith('-')) i += args[i] === '-T' ? 1 : 2;
+const r = require('child_process').spawnSync('/bin/bash', ['-c', args.slice(i + 1).join(' ')], {
+  stdio: 'inherit', cwd: ${JSON.stringify(home)}, env: { ...process.env, HOME: ${JSON.stringify(home)}, PATH: '/usr/bin:/bin' },
+});
+process.exit(r.status === null ? 1 : r.status);`);
+  process.env.DAMI_SSH = ssh;
+  const hub = connect(repo('b2'));
+  delete process.env.DAMI_SSH;
+  await hub.ready;
+  const added = await hub.call('team_host', { action: 'add', name: 'box', ssh: 'box' });
+  assert.ok(!added.error, added.error);
+  const r = await hub.call('team_ask', { to: 'claude', host: 'box', message: 'look around' });
+  const run = await finished(hub, r.id).finally(() => hub.close());
+  assert.strictEqual(run.status, 'failed');
+  assert.match(run.error, /^BLOCKED: no shell here/);
 });
