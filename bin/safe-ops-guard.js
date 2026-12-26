@@ -164,7 +164,9 @@ const inside = (p, dir) => { const rel = path.relative(dir, p); return rel === '
 function staysInTmp(w, own) {
   const rest = w.text.replace(/\$TMPDIR\b|\$\{TMPDIR\}|\$[$!]/g, '');
   if (/[$`]/.test(rest) || w.parts.some((part) => !part.quoted && /[*?[]/.test(part.text))) return false;
-  const text = w.text.replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, own).replace(/\)+$/, ''); // ) closes a subshell.
+  const last = w.parts[w.parts.length - 1];
+  const closers = last.quoted ? 0 : /\)*$/.exec(last.text)[0].length; // An unquoted ) closes a subshell.
+  const text = w.text.slice(0, w.text.length - closers).replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, own);
   const list = /\{(\w[\w.-]*(?:,\w[\w.-]*)+)\}/.exec(text);
   const all = list ? list[1].split(',').map((item) => text.replace(list[0], item)) : [text];
   return all.every((p) => {
@@ -241,7 +243,8 @@ const mentionsKill = (raw) => KILL_WORD.test(raw.replace(RAW_PROBE, '').replace(
 // Commands that only show what they are given, so pgrep output may reach them.
 const SHOWS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'cut', 'tr', 'nl', 'column', 'echo', 'printf', 'ps', 'ls', 'test', '[', '[[']);
 // The rest of what may share a call with captured pgrep output: nothing that takes an action.
-const INERT = new Set(['', 'pgrep', 'true', 'false', ':', 'sleep', 'date', 'for', 'break', 'continue', 'exit', '}', ')', 'done', 'fi']);
+// printf -v only sets a variable, as P=$(...) does.
+const INERT = new Set(['', 'pgrep', 'printf', 'true', 'false', ':', 'sleep', 'date', 'for', 'break', 'continue', 'exit', '}', ')', 'done', 'fi']);
 // A group or loop whose output is piped or redirected, or exec moving the whole call's output.
 const GROUP_OUT = /(?:[})]|\b(?:done|fi|esac))\s*(?:[\d&]*>|\|(?!\|))|\bexec\s+[\d&]*>/;
 
@@ -262,9 +265,17 @@ function awkShows(args) {
     && !program.parts.some((part) => part.quoted !== "'" && /(?:^|[^\\])[$`]/.test(part.text));
 }
 
+// True unless printf may store its output with -v. Any word may be the option, since a < target
+// can precede it; so may a variable in first place, whose value is unknown here.
+function printfShows(args) {
+  return !args.some((w) => /^\$?-v/.test(w.text)) && !(args[0] && /^\$[\w{]/.test(args[0].parts[0].text));
+}
+
 // True when the command only shows its input. awk and xargs pass when they run nothing else.
 function shows({ text, list, name }) {
-  if (name === 'awk') return awkShows(list.slice(head(list) + 1).filter((w) => !w.redirect));
+  const args = () => list.slice(head(list) + 1).filter((w) => !w.redirect);
+  if (name === 'awk') return awkShows(args());
+  if (name === 'printf') return printfShows(args());
   if (name === 'xargs') return /^\s*xargs\s+(?:-r\s+|-n\s*\d+\s+)*(?:ps|echo)\s/.test(text);
   return SHOWS.has(name);
 }

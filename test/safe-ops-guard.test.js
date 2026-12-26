@@ -235,6 +235,19 @@ test('pgrep -f output, or a variable holding it, never goes to a real file', () 
   ]);
 });
 
+test('printf -v captures pgrep -f output like P=$(...); printing it stays allowed', () => {
+  each(2, [
+    'printf -v P \'%s\' "$(pgrep -f x)"; ./stop.sh $P', 'printf -vP %s "$(pgrep -f x)"; ./stop.sh $P', 'printf "-v" P %s "$(pgrep -f x)"; ./stop.sh $P', "printf $'-v' P %s $(pgrep -f x); ./stop.sh $P",
+    'printf >/dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'printf 2> /dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'printf </dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P',
+    '>/dev/null printf -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'command printf -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'O=-v; printf $O P %s "$(pgrep -f x)"; ./stop.sh $P',
+    'printf -v P \'%s\' "$(pgrep -f x)"; printf \'%s\' "$P" > pids', 'printf >/dev/null -v P %s "$(pgrep -f x)"; echo $P > pids',
+  ]);
+  each(0, [
+    'printf \'%s\\n\' "$(pgrep -f x)"', "printf $'%s\\n' \"$(pgrep -f x)\"; npm test", 'printf \'%s\\n\' "$(pgrep -f x)"; npm test', 'printf -- \'%s\\n\' "$(pgrep -f x)"; npm test', 'printf "$(pgrep -f x)"; npm test',
+    'printf -v P %s "$(pgrep -f x)"; echo "$P"', 'printf -v P %s hi; ./go.sh $P',
+  ]);
+});
+
 test('awk beside pgrep -f takes only -F and -v and a program that is readable here', () => {
   each(0, [
     "pgrep -af x | awk '{print $1}'", "pgrep -af x | awk -F: '{print $1}'", "pgrep -af x | awk -F '|' '{print $1}'", "pgrep -af x | awk -v me=$$ '$1 != me {print $1}'",
@@ -246,10 +259,12 @@ test('awk beside pgrep -f takes only -F and -v and a program that is readable he
   ].map((awk) => `pgrep -f x | ${awk}`));
 });
 
-// The session's own temp folder, as session-context.js makes it, under a fake temp root.
+// The session's own temp folder, as session-context.js leaves it after exporting it (the sticky
+// bit), under a fake temp root.
+const exported = (dir) => { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chmodSync(dir, 0o1700); };
 const posix = { skip: !process.getuid };
 const SID = '0b1c2d3e-aaaa-4bbb-8ccc-1234567890ab';
-function withSession(fn, prepare = (dir) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 })) {
+function withSession(fn, prepare = exported) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dami-guard-')));
   const dir = path.join(root, `dami-${process.getuid()}`, SID);
   prepare(dir, root);
@@ -293,6 +308,17 @@ test('a $TMPDIR write through a link, or beside ln, is refused', posix, () => wi
   ]) assert.strictEqual(go(command).status, 2, command);
 }));
 
+test('only an unquoted ) closes a subshell; a quoted one belongs to the file name', posix, () => withSession((go, dir) => {
+  fs.symlinkSync('/dami-no-such-file', path.join(dir, 'note)'));
+  fs.symlinkSync('/', path.join(dir, 'root)'));
+  for (const command of [
+    'echo hi > "$TMPDIR/note)"', "echo hi > $TMPDIR/'note)'", 'echo hi > $TMPDIR/note\\)', '(echo hi > "$TMPDIR/note)")', '(echo hi > $TMPDIR/note\\))', 'touch "$TMPDIR/root)"', 'echo hi > "$TMPDIR/note)"""',
+  ]) assert.strictEqual(go(command).status, 2, command);
+  for (const command of ['(echo hi > $TMPDIR/x)', '((echo hi > $TMPDIR/x))', '(echo hi > "$TMPDIR/x")', '(echo hi > "$TMPDIR/note")', 'echo hi > "$TMPDIR/plain)"']) {
+    assert.strictEqual(go(command).status, 0, `${command}: ${go(command).stderr}`);
+  }
+}));
+
 test('rm, rmdir and mv sources on $TMPDIR stay refused while TMPDIR is unset', posix, () => withSession((go, dir) => {
   for (const command of ['rm -rf $TMPDIR/x', 'rm -rf "$TMPDIR/x"', 'rm -f $TMPDIR/x', 'rm -rf $TMPDIR', 'rm -rf $TMPDIR/*', 'rmdir $TMPDIR/x', 'mkdir $TMPDIR/x; rm -rf $TMPDIR/x', 'mv $TMPDIR/x ./x', "sh -c 'rm -r $TMPDIR/x'"]) {
     assert.strictEqual(go(command).status, 2, command);
@@ -314,15 +340,16 @@ test('$TMPDIR stays refused when the call may change it or runs as someone else'
   assert.strictEqual(go('export TMPDIR=$(mktemp -d); mkdir $TMPDIR/x').status, 0);
 }));
 
-test('$TMPDIR stays refused when the session folder is missing, a symlink, open or not ours', posix, () => {
+test('$TMPDIR stays refused when the session folder is missing, never exported, a symlink, open or not ours', posix, () => {
   const refused = (prepare, name) => withSession((go) => assert.strictEqual(go('mkdir $TMPDIR/x').status, 2, name), prepare);
-  const make = (dir) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const make = exported;
   refused(() => {}, 'missing');
+  refused((dir) => { make(dir); fs.chmodSync(dir, 0o700); }, 'never exported');
   refused((dir, root) => { make(path.join(root, 'o')); make(path.dirname(dir)); fs.symlinkSync(path.join(root, 'o'), dir); }, 'symlink');
   refused((dir, root) => { make(path.join(root, 'o', SID)); fs.symlinkSync(path.join(root, 'o'), path.dirname(dir)); }, 'parent symlink');
-  refused((dir) => { make(dir); fs.chmodSync(dir, 0o740); }, 'group-readable');
+  refused((dir) => { make(dir); fs.chmodSync(dir, 0o1740); }, 'group-readable');
   refused((dir) => { make(dir); fs.chmodSync(path.dirname(dir), 0o770); }, 'parent open');
-  refused((dir) => { make(path.dirname(dir)); fs.writeFileSync(dir, '', { mode: 0o700 }); }, 'a file');
+  refused((dir) => { make(path.dirname(dir)); fs.writeFileSync(dir, ''); fs.chmodSync(dir, 0o1700); }, 'a file');
   if (process.getuid() === 0) refused((dir) => { make(dir); fs.chownSync(dir, 12345, 12345); }, 'not ours');
   withSession((go) => {
     for (const id of [undefined, '..', `../dami-${process.getuid()}/${SID}`]) assert.strictEqual(go('mkdir $TMPDIR/x', { session_id: id }).status, 2, String(id));

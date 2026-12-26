@@ -7,6 +7,8 @@ const path = require('node:path');
 const test = require('node:test');
 
 const HOOK = path.join(__dirname, '..', 'bin', 'session-context.js');
+const GUARD = path.join(__dirname, '..', 'bin', 'safe-ops-guard.js');
+const SESSION_TMP = path.join(__dirname, '..', 'bin', 'session-tmp.js');
 
 test('prefs past the limit keep whole lines only', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-prefs-'));
@@ -185,7 +187,73 @@ test('a failed export leaves no temp folder for the guard to trust', posix, () =
   t.done();
 });
 
-test('session start clears sibling folders untouched for 7 days, and only those', posix, () => {
+test('the guard trusts a reused folder only after a successful export, and its files stay', posix, () => {
+  const t = tempRoot();
+  const env = { ...process.env, DAMI_SAFE_OPS: '', TMP: t.root };
+  delete env.TMPDIR;
+  const guard = () => spawnSync(process.execPath, [GUARD], { env, input: JSON.stringify({ tool_name: 'Bash', session_id: SID, tool_input: { command: 'mkdir "$TMPDIR/x"' }, cwd: t.root }), encoding: 'utf8' }).status;
+  t.start();
+  assert.strictEqual(guard(), 0, 'exported');
+  fs.writeFileSync(path.join(t.dir, 'keep'), 'mine');
+  for (const [name, CLAUDE_ENV_FILE] of [['the append fails', t.root], ['no env file', '']]) {
+    t.start(SID, { CLAUDE_ENV_FILE });
+    assert.strictEqual(guard(), 2, name);
+    assert.strictEqual(fs.readFileSync(path.join(t.dir, 'keep'), 'utf8'), 'mine');
+    t.start();
+    assert.strictEqual(guard(), 0, `a retry after: ${name}`);
+  }
+  t.done();
+});
+
+// A stale folder with a file in a subfolder, beside the session's own, under a fake temp root.
+const OLD = new Date(Date.now() - 8 * 86400 * 1000);
+function staleRoot() {
+  const t = tempRoot();
+  const stale = path.join(t.parent, 'stale');
+  fs.mkdirSync(path.join(stale, 'sub'), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(t.dir, { mode: 0o700 });
+  fs.chmodSync(t.parent, 0o700);
+  fs.writeFileSync(path.join(stale, 'sub', 'f'), '');
+  for (const p of [path.join(stale, 'sub', 'f'), path.join(stale, 'sub'), stale]) fs.utimesSync(p, OLD, OLD);
+  return { ...t, stale };
+}
+
+test('the sweep skips a folder with a mount at or under it, and every folder without a mount table', posix, () => {
+  const { sweep } = require(SESSION_TMP);
+  const row = (p) => `36 35 8:1 / ${p} rw - ext4 /dev/sda1 rw\n`;
+  const t = staleRoot();
+  const kept = (mounts, name, own = t.dir) => { sweep(own, () => mounts); assert.ok(fs.existsSync(path.join(t.stale, 'sub', 'f')), name); };
+  kept('', 'no mount table');
+  kept(row('/') + row(t.stale), 'mounted at the folder');
+  kept(row('/') + row(path.join(t.stale, 'sub')), 'mounted under it');
+  const link = path.join(t.root, 'link');
+  fs.symlinkSync(t.root, link);
+  kept(row(path.join(t.stale, 'sub')), 'a temp root behind a link', path.join(link, path.relative(t.root, t.dir)));
+  let reads = 0;
+  sweep(t.dir, () => { reads += 1; return reads === 1 ? row('/') : row(path.join(t.stale, 'sub')); });
+  assert.ok(fs.existsSync(path.join(t.stale, 'sub', 'f')), 'mounted while it was listed');
+  sweep(t.dir, () => row('/') + row(`${t.stale}-other`));
+  assert.ok(!fs.existsSync(t.stale), 'a mount elsewhere does not matter');
+  t.done();
+});
+
+const canMount = process.platform === 'linux' && process.getuid() === 0 && spawnSync('unshare', ['-m', 'true']).status === 0;
+test('the sweep never deletes through a real bind mount of the same file system', { skip: !canMount }, () => {
+  const t = staleRoot();
+  const source = path.join(t.root, 'source');
+  fs.mkdirSync(source);
+  fs.writeFileSync(path.join(source, 'f'), 'mine');
+  for (const p of [path.join(source, 'f'), source]) fs.utimesSync(p, OLD, OLD);
+  // The mount lives only in this namespace, which ends with the command.
+  const r = spawnSync('unshare', ['-m', 'sh', '-c', 'mount --make-rprivate / && mount --bind "$1" "$2" && exec "$3" -e "require(process.argv[1]).sweep(process.argv[2])" "$4" "$5"',
+    'sh', source, path.join(t.stale, 'sub'), process.execPath, SESSION_TMP, t.dir], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(fs.readFileSync(path.join(source, 'f'), 'utf8'), 'mine');
+  t.done();
+});
+
+// Without a mount table, as on macOS, the sweep clears nothing.
+test('session start clears sibling folders untouched for 7 days, and only those', { skip: process.platform !== 'linux' }, () => {
   const t = tempRoot();
   const old = new Date(Date.now() - 8 * 86400 * 1000);
   const age = (...files) => files.forEach((f) => fs.lutimesSync(f, old, old));
