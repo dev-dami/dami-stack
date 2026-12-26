@@ -240,11 +240,14 @@ test('printf -v captures pgrep -f output like P=$(...); printing it stays allowe
     'printf -v P \'%s\' "$(pgrep -f x)"; ./stop.sh $P', 'printf -vP %s "$(pgrep -f x)"; ./stop.sh $P', 'printf "-v" P %s "$(pgrep -f x)"; ./stop.sh $P', "printf $'-v' P %s $(pgrep -f x); ./stop.sh $P",
     'printf >/dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'printf 2> /dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'printf </dev/null -v P %s "$(pgrep -f x)"; ./stop.sh $P',
     '>/dev/null printf -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'command printf -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'O=-v; printf $O P %s "$(pgrep -f x)"; ./stop.sh $P',
+    'builtin printf -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'env printf -v P %s "$(pgrep -f x)"; ./stop.sh $P', 'printf $F P %s "$(pgrep -f x)"; ./stop.sh $P', 'printf -vP %s "$(pgrep -f x)"; ./stop.sh $P',
     'printf -v P \'%s\' "$(pgrep -f x)"; printf \'%s\' "$P" > pids', 'printf >/dev/null -v P %s "$(pgrep -f x)"; echo $P > pids',
   ]);
   each(0, [
     'printf \'%s\\n\' "$(pgrep -f x)"', "printf $'%s\\n' \"$(pgrep -f x)\"; npm test", 'printf \'%s\\n\' "$(pgrep -f x)"; npm test', 'printf -- \'%s\\n\' "$(pgrep -f x)"; npm test', 'printf "$(pgrep -f x)"; npm test',
     'printf -v P %s "$(pgrep -f x)"; echo "$P"', 'printf -v P %s hi; ./go.sh $P',
+    'printf \'%s\\n\' -v "$(pgrep -f node)"; npm test', 'printf \'%s\\n\' -vP "$(pgrep -f node)"; npm test', 'printf >/dev/null \'%s\\n\' -v "$(pgrep -f node)"; npm test',
+    'printf -- -v "$(pgrep -f node)"; npm test', 'printf </dev/null \'%s\\n\' -v "$(pgrep -f node)"; npm test',
   ]);
 });
 
@@ -292,6 +295,7 @@ test('a $TMPDIR write holds no other expansion and stays in the session folder',
     'echo hi > $TMPDIR/$(echo ../../..)/x', 'echo hi > "$TMPDIR/$(echo ../../..)/x"', 'echo hi > $TMPDIR/`echo ../../..`/x', 'echo hi > $TMPDIR/${X:-../../..}/x', 'echo hi > ${TMPDIR}/${X}/x',
     'echo hi > $TMPDIR/$DAMI_UNSET/x', 'X=../../..; echo hi > $TMPDIR/$X/x', 'read -r a X; touch $TMPDIR/$X/x', "echo hi > $TMPDIR/$'\\x2e\\x2e'/x",
     'echo hi > $TMPDIR/../x', 'touch $TMPDIR/..', 'mkdir $TMPDIR-x', 'mkdir $TMPDIR/{../../..,a}/x', 'mkdir $TMPDIR/{.,}{.,}/x', 'touch $TMPDIR/*/x', 'cp a $TMPDIR/$(echo ..)/x',
+    '(touch $TMPDIR/../y)', '(cp a $TMPDIR/..)', '((touch $TMPDIR/../y))', '( touch $TMPDIR/../y )',
   ]) assert.strictEqual(go(command).status, 2, command);
   assert.ok(go('echo hi > $TMPDIR/$(date).log').stderr.includes(dir), 'the refusal names the folder');
 }));

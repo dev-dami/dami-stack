@@ -39,15 +39,16 @@ const VAR = /\$\{(\w+)\}|\$(\w+)/g;
 
 // Shell words of one piece: { text, quoted, bare, parts, redirect }. parts holds each run of
 // text with its quote: ' or ", true after a backslash, false for none; bare marks an unquoted
-// expansion or glob. A `>` target is marked redirect; fd duplications such as 2>&1 are dropped.
+// expansion or glob. A `>` target is marked redirect and a `<` target input; fd duplications such as 2>&1 are dropped.
 function words(piece) {
   const out = [];
   let cur = null;
   let quote = '';
   let redirect = false;
+  let input = false;
   const end = () => { if (cur) out.push(cur); cur = null; };
   const add = (c, quoted) => {
-    if (!cur) { cur = { text: '', quoted: false, bare: false, parts: [], redirect }; redirect = false; }
+    if (!cur) { cur = { text: '', quoted: false, bare: false, parts: [], redirect, input }; redirect = false; input = false; }
     cur.text += c;
     if (quoted) cur.quoted = true;
     else if (/[$*?[`]/.test(c)) cur.bare = true;
@@ -78,7 +79,7 @@ function words(piece) {
       redirect = true;
       continue;
     }
-    if (c === '<') { end(); continue; }
+    if (c === '<') { end(); input = true; continue; }
     add(c, false);
   }
   end();
@@ -88,13 +89,16 @@ function words(piece) {
 // The executable a word names: /bin/mkdir and ./mkdir both run mkdir.
 const base = (text) => (text.includes('/') && !/^[$`]/.test(text) ? path.basename(text) : text);
 
+// The command a word names, past the unquoted ( of a subshell: (touch x) runs touch.
+const cmdWord = (w) => base(w.quoted ? w.text : w.text.replace(/^\(+/, ''));
+
 // The index of the command word of a piece, after env assignments, redirections and
 // wrappers such as `sudo -u x` or `env -i`, with their options.
 function head(list) {
   let i = 0;
   for (;;) {
     while (i < list.length && (list[i].redirect || /^\w+=/.test(list[i].text) || /^[({!]+$/.test(list[i].text))) i += 1;
-    const name = i < list.length ? base(list[i].text) : '';
+    const name = i < list.length ? cmdWord(list[i]) : '';
     if (!WRAPPERS.has(name)) return i;
     const takesValue = WRAPPERS.get(name);
     i += 1;
@@ -252,7 +256,7 @@ const GROUP_OUT = /(?:[})]|\b(?:done|fi|esac))\s*(?:[\d&]*>|\|(?!\|))|\bexec\s+[
 function simple(raw) {
   const text = raw.replace(/^\s*(?:(?:if|then|elif|else|do|while|until)\s+|[!{(]\s*)+/, '');
   const list = words(text);
-  return { text, list, name: base((list[head(list)] || { text: '' }).text) };
+  return { text, list, name: list[head(list)] ? cmdWord(list[head(list)]) : '' };
 }
 
 // True when awk has no option but -F and -v, and its program is all here and runs, reads in
@@ -265,10 +269,15 @@ function awkShows(args) {
     && !program.parts.some((part) => part.quoted !== "'" && /(?:^|[^\\])[$`]/.test(part.text));
 }
 
-// True unless printf may store its output with -v. Any word may be the option, since a < target
-// can precede it; so may a variable in first place, whose value is unknown here.
+// True unless printf may store its output with -v. Only its options before the format count (-- ends
+// them), and a < target may come first; a variable in first place has an unknown value, so it may be -v.
 function printfShows(args) {
-  return !args.some((w) => /^\$?-v/.test(w.text)) && !(args[0] && /^\$[\w{]/.test(args[0].parts[0].text));
+  for (const w of args.filter((a) => !a.input)) {
+    if (w.text === '--') return true;
+    if (/^\$?-/.test(w.text)) { if (/v/.test(w.text)) return false; continue; }
+    return !/^\$[\w{]/.test(w.parts[0].text);
+  }
+  return true;
 }
 
 // True when the command only shows its input. awk and xargs pass when they run nothing else.
@@ -357,7 +366,7 @@ function judge(raw, cwd, depth, tmp, top = raw) {
   const parsed = pieces(command).map(words).filter((list) => list.length);
   const names = parsed.map((list) => {
     const at = head(list);
-    const name = base((list[at] || { text: '' }).text);
+    const name = list[at] ? cmdWord(list[at]) : '';
     const line = ['kill', ...list.slice(at + 1).filter((w) => !w.redirect).map((w) => w.text)].join('\0');
     return name === 'kill' && PROBE.test(line) ? 'kill-probe' : name;
   });
