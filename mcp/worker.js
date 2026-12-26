@@ -119,6 +119,12 @@ function main() {
   });
   child.on('close', (code) => {
     if (ending) return;
+    // A stop only writes its status; the poll may not have seen it yet. The same path, once.
+    if (withState(dir, (state) => state.runs[id].status) === 'stopped') {
+      if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* none left */ } }
+      endEarly('stopped');
+      return;
+    }
     settle();
     // Nothing the agent started may outlive its run.
     if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* none left */ } }

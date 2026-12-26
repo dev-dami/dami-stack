@@ -223,6 +223,7 @@ function salvage(hubDir, run, id, status) {
   let refused = '';
   let movedOn = false;
   let merging = false;
+  let pending = null; // a merge, cherry-pick or revert the agent left unfinished, with the git command that drops it
   let problem = '';
   let indexProblem = '';
 
@@ -277,6 +278,9 @@ function salvage(hubDir, run, id, status) {
       savedLinks(tree, head, written).forEach((p) => inner.add(p));
       const mergeHead = path.join(gitDir, 'MERGE_HEAD');
       merging = current === run.branch && fs.existsSync(mergeHead);
+      if (current === run.branch) {
+        pending = [['MERGE_HEAD', 'merge'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert']].find(([f]) => fs.existsSync(path.join(gitDir, f)))?.[1] || null;
+      }
       const others = merging ? fs.readFileSync(mergeHead, 'utf8').split('\n').filter(Boolean) : [];
       const sha = must(tree, ['commit-tree', written, ...[head, ...others].flatMap((p) => ['-p', p]), '-m', subject]);
       if (current === run.branch) {
@@ -327,7 +331,11 @@ function salvage(hubDir, run, id, status) {
   if (stagedKept) notes.push(`${stages ? 'The unmerged index, one folder per merge stage, is' : 'Staged content that differs from the files is'} on ${staged}.`);
   if (indexProblem) notes.push(`The edits are committed, but the folder's index still shows the old state (git: ${short(indexProblem)}).`);
   if (movedOn) notes.push('Another branch or commit was checked out in that folder meanwhile, so its index was left alone.');
-  if (onBranch && merging && !movedOn) notes.push('That commit concludes the merge the agent had begun; git still shows it as in progress in that folder until `git merge --quit`.');
+  if (onBranch && pending && !movedOn) {
+    notes.push(merging
+      ? 'That commit concludes the merge the agent had begun; git still shows it as in progress in that folder until `git merge --quit`.'
+      : `That commit holds the ${pending} the agent had begun; git still shows it as in progress in that folder until \`git ${pending} --quit\`.`);
+  }
   notes.push(...left);
   if (inner.size) notes.push(`Work inside a submodule or nested repo is not saved, at most the id of its commit; it was left in that folder: ${nameSome([...inner])}.`);
   return finish();
