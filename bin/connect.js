@@ -350,9 +350,14 @@ async function connect(argv) {
     const { handlers } = require('../mcp/tools');
     const { hubDir } = require('../mcp/store');
     const cwd = process.cwd();
-    const r = handlers.team_host({ cwd, dir: hubDir(cwd) }, { action: 'remote_control', name, control: 'start' });
-    const link = (r.output.match(/https:\/\/claude\.ai\/code\S*/) || [])[0];
-    ok(link ? `Remote Control is up: ${link}` : 'Remote Control started');
+    try {
+      const r = handlers.team_host({ cwd, dir: hubDir(cwd) }, { action: 'remote_control', name, control: 'start' });
+      if (r.state === 'running') ok(`Remote Control is up: ${r.link}`);
+      else todo.push(`Remote Control on ${name} is ${r.state}. Look again with: damistack host rc ${name} status`);
+    } catch (err) {
+      bad(err.message);
+      todo.push(`Start Remote Control again: damistack host rc ${name} start`);
+    }
   }
 
   say();

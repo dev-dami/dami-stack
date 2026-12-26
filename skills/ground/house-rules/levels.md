@@ -115,7 +115,7 @@ How runs behave:
 - A headless worker may leave edits uncommitted `[assumed]`. Its packet says to commit on the branch. Before landing, confirm the branch holds the work, and look in the run's folder if it doesn't.
 - `team_run {id, stop: true}` stops a run.
 - `host` on `team_ask` runs the agent on a remote machine that `team_host list` shows. It gets your working folder as it is now, uncommitted edits and new files included, on its own worktree there. A write run commits there, and the hub fetches that commit back as the run's branch. Send heavy or long cards there to keep this machine free. A remote run never sees this machine's files outside the repo.
-- `team_host {action: remote_control, name, control: start}` runs Claude Remote Control on a host, on this repo's copy there, so the user can drive sessions on it from claude.ai/code or the phone. Starting it needs the user's OK.
+- `team_host {action: remote_control, name, control: start}` runs Claude Remote Control on a host, on this repo's copy there, so the user can drive sessions on it from claude.ai/code or the phone. Leave `name` out for this machine. Starting it needs the user's OK.
 - Any MCP client can read the skills through the `skills` tool, even one with no copy of them.
 
 ## Host budget

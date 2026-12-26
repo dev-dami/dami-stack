@@ -202,43 +202,7 @@ function cleanupRemote(host, { repo, id, branch, baseRef }) {
   ].join('\n'), 30000);
 }
 
-// Remote Control on the host: one tmux session per repo, sessions spawn on worktrees of the
-// repo's copy there. The pane is read back so the caller sees the link or any prompt.
-const rcSession = (repo) => `dami-rc-${repo}`.slice(0, 60);
-
-function remoteControl(host, { action, repo, name, sha }) {
-  const R = `${rootExpr(host)}/${q(repo)}`;
-  const S = q(rcSession(repo));
-  const pane = `tmux capture-pane -pt ${S} -S -40 2>/dev/null | sed '/^[[:space:]]*$/d' | tail -20`;
-  const others = 'echo "--- other remote-control processes:"; pgrep -af "claude (rc|remote-control)" | grep -v "tmux" || echo none';
-  let lines;
-  if (action === 'stop') {
-    lines = [`tmux kill-session -t ${S} 2>/dev/null && echo stopped || echo "not running"`];
-  } else if (action === 'status') {
-    lines = [`if tmux has-session -t ${S} 2>/dev/null; then echo running; ${pane}; else echo "not running"; fi`, others];
-  } else {
-    lines = [
-      KIND_PATHS,
-      'command -v tmux >/dev/null || { echo "tmux is not installed on this host" >&2; exit 2; }',
-      'command -v claude >/dev/null || { echo "claude is not installed on this host" >&2; exit 2; }',
-      `if tmux has-session -t ${S} 2>/dev/null; then echo "already running"; ${pane}; exit 0; fi`,
-      // Move the copy to the commit just sent, unless someone left changes in it.
-      `if [ -z "$(git -C ${R} status --porcelain)" ]; then git -C ${R} checkout -q --detach ${q(sha)}; else echo "left ${repo} as it was: it has uncommitted changes"; fi`,
-      `tmux new-session -d -s ${S} -c ${R} ${q(`${KIND_PATHS}; exec claude remote-control --spawn worktree --name ${q(name)}`)}`,
-      'for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1',
-      `  if tmux capture-pane -pt ${S} | grep -q "Trust"; then tmux send-keys -t ${S} y Enter; fi`,
-      `  tmux capture-pane -pt ${S} | grep -qE "Connected|claude.ai/code" && break`,
-      'done',
-      'echo started',
-      pane,
-    ];
-  }
-  const r = runScript(host, lines.join('\n'), 60000);
-  if (r.status !== 0) throw new Error((r.stderr || r.stdout).trim().slice(-600) || `ssh ${host.ssh} failed`);
-  return { host: host.name, session: rcSession(repo), output: r.stdout.trim() };
-}
-
 module.exports = {
-  addHost, cleanupRemote, fetchBack, getHost, probe, pushUp, q, readHosts, remoteControl, removeHost,
-  repoName, runScriptFor, spawnScript, stopRemote,
+  KIND_PATHS, addHost, cleanupRemote, fetchBack, getHost, probe, pushUp, q, readHosts, removeHost,
+  repoName, rootExpr, runScript, runScriptFor, spawnScript, stopRemote,
 };

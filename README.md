@@ -106,7 +106,7 @@ The dami hub is a small MCP server, plain Node with no dependencies, that lets t
 | Tool | What it does |
 | --- | --- |
 | `team_ask` | Starts another agent (Claude Code, Codex, OpenCode or Mistral Vibe) headless with a message, and returns its reply. Read or write mode, optionally on its own git worktree, here or on a remote host |
-| `team_host` | Remote machines for `team_ask`, and Claude Remote Control on them |
+| `team_host` | Remote machines for `team_ask`, and Claude Remote Control on them or on this machine |
 | `team_run` | Checks a run, reads its reply, or stops it |
 | `team_send`, `team_inbox` | Messages between agents that are already running. Replies from runs land in the inbox too |
 | `team_roster` | Who is connected, which agents can be started, what is running |
@@ -146,7 +146,24 @@ Remote Control on the host lets you drive sessions there from claude.ai/code or 
 damistack host rc vps start
 ```
 
-It runs in tmux on the host, in this repo's copy there, and starts each session on its own worktree. `status` and `stop` do what they say. Agents can do the same with `team_host`.
+It runs in tmux on the host, in this repo's copy there, and starts each session on its own worktree. Leave the host out to run it on this machine, in the folder you are in:
+
+```bash
+damistack rc start            # this machine
+damistack rc status
+damistack rc restart vps      # a host
+```
+
+| What | How it behaves |
+|---|---|
+| `start` | Accepts the folder's trust question for you, waits up to 40 seconds, and prints the link. If it can't connect, it says why and leaves nothing running |
+| Drops | When claude exits, for example after 10 minutes without network, it is started again once the network is back. After 5 exits within 10 minutes it gives up, and `status` says so |
+| Idle | Stops after 24 hours in which no transcript for this folder changed and no session ran a tool. Set `--idle-hours N`, or 0 to turn it off |
+| Sessions | At most 4 at once. Set `--capacity N` |
+| `stop` | Ends every process in that one tmux session, and nothing else |
+| `status` | State, link, uptime, idle time, restarts and last exit, plus a read-only list of other Remote Control processes on that machine |
+
+Agents can do the same with `team_host`.
 
 The hub keeps state per repo in `~/.dami/hub`, shared by every worktree. Runs keep going if the agent that asked exits, and the reply waits in its inbox. Two brakes stop agents from starting each other in a loop: at most 3 runs at once, and 24 in ten minutes. A headless agent can't ask you anything, so it reports what it needs instead. `damistack team` shows the current agents, runs, board and claimed files.
 
@@ -312,8 +329,10 @@ damistack mcp          Print hub settings for any other MCP client
 damistack permissions [--apply]   Show the allowlist for unattended work; --apply adds it to ~/.claude/settings.json
 damistack connect [name]              Walk through connecting a VPS: Tailscale, key, Claude Code
 damistack host add <name> [ssh]       Let the hub run agents on a remote machine
-damistack host rc <name> [start|status|stop]
-                       Claude Remote Control on that machine, for this repo
+damistack rc [start|status|stop|restart] [host] [--idle-hours N] [--capacity N]
+                       Claude Remote Control for this repo, on this machine or a host
+damistack host rc <name> [start|status|stop|restart]
+                       The same, host first
 damistack help         Show this help
 damistack --version    Show the version
 ```
