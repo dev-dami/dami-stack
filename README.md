@@ -148,7 +148,7 @@ damistack host rc vps start
 
 It runs in tmux on the host, in this repo's copy there, and starts each session on its own worktree. `status` and `stop` do what they say. Agents can do the same with `team_host`.
 
-The hub keeps state per repo in `~/.dami/hub`, shared by every worktree. Runs keep going if the agent that asked exits, and the reply waits in its inbox. Two brakes stop agents from starting each other in a loop: at most 3 runs at once, and 24 in ten minutes. A headless agent can't ask you anything, so it reports what it needs instead. `damistack team` shows the current agents, runs, board and claimed files.
+The hub keeps state per repo in `~/.dami/hub`, shared by every worktree. Runs keep going if the agent that asked exits, and the reply waits in its inbox. Two brakes stop agents from starting each other in a loop: at most 3 runs at once, and 24 in ten minutes. A headless agent can't ask you anything, so it reports what it needs instead. `damistack team` shows the current agents, runs, board and claimed files. Isolated runs get a worktree under `~/.dami/hub/<repo>/worktrees`; once an hour the hub removes its own finished, clean, idle trees (branches stay unless already merged), and `DAMI_KEEP_TREES=1` turns that off. `damistack clean` lists every such tree and `.claude/worktrees` as a dry run, and `--apply` removes them.
 
 ## Hooks
 
@@ -305,6 +305,7 @@ damistack              Open dami stack in this folder
 damistack <folder>     Open dami stack in that folder
 damistack status       Check Claude Code, Herdr, Codex, OpenCode and Vibe
 damistack team         See this repo's agents, runs, board and claimed files
+damistack clean [--apply] [--hours N]  Remove finished, clean worktrees (dry run by default)
 damistack link         Share the skills and hub with Codex, OpenCode and Vibe
 damistack wait [ids] [--any|--all] [--timeout S]
                        Block until hub runs finish, one line each. Default: all running runs, 240 s

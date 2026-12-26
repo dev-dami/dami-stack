@@ -488,9 +488,35 @@ function help() {
     damistack host add <name> [ssh]       Let the hub run agents on a remote machine
     damistack host rc <name> [start|status|stop]
                            Claude Remote Control on that machine, for this repo
+    damistack clean [--apply] [--hours N]
+                           List finished hub and .claude worktrees that are safe to remove (dry run); --apply removes them. Branches stay unless merged. Needs 24 h idle by default
     damistack help         Show this help
     damistack --version    Show the version
 `);
+  return 0;
+}
+
+function clean() {
+  const { clean: run } = require('../mcp/cleanup');
+  const args = process.argv.slice(3);
+  const i = args.indexOf('--hours');
+  const hours = i >= 0 ? Number(args[i + 1]) : 24;
+  if (!(hours >= 0)) throw new Error('--hours takes a number of hours.');
+  const apply = args.includes('--apply');
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true });
+  const repo = top.status === 0 ? top.stdout.trim() : null;
+  const mb = (b) => `${(b / 1048576).toFixed(0)} MB`.padStart(8);
+  const out = run({ apply, hours, repo });
+  console.log(`\n  ${bold(apply ? 'Cleaning worktrees' : 'Worktrees (dry run, nothing removed)')}\n`);
+  if (!out.rows.length) console.log(`    ${dim('none found')}`);
+  for (const { item, info, result } of out.rows) {
+    const verdict = result ? (result.removed ? green('removed') : red(`failed: ${result.error}`)) : info.remove ? yellow('remove') : dim('keep  ');
+    console.log(`    ${mb(info.bytes)}  ${verdict}  ${tilde(item.tree)}  ${dim(`${item.source}: ${result && result.removed && result.branchDeleted ? `${info.reason}, branch deleted` : info.reason}`)}`);
+  }
+  console.log(`\n    ${out.rows.length} trees, ${mb(out.total).trim()} in total, ${mb(out.removable).trim()} removable`);
+  if (apply) console.log(`    freed ${mb(out.freed).trim()}`);
+  else if (out.removable) console.log(`    ${dim('Run damistack clean --apply to remove them. Branches are kept.')}`);
+  console.log('');
   return 0;
 }
 
@@ -506,6 +532,7 @@ const commands = {
   team,
   host,
   wait,
+  clean,
   connect: () => require('./connect').connect(process.argv.slice(3)),
   version,
   '--version': version,
