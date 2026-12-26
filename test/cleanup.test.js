@@ -189,7 +189,7 @@ test('keep: a process has its cwd inside (Linux)', { skip: process.platform !== 
   const t = tree(repo());
   const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], { cwd: t, stdio: 'ignore' });
   try {
-    keeps(t, /process is running inside/);
+    keeps(t, /process is using/);
   } finally { child.kill(); }
 });
 
@@ -197,7 +197,7 @@ test('keep: cannot check processes, unless the user ran it by hand', { skip: pro
   // Simulate a platform without /proc by hiding it from readdirSync.
   const t = tree(repo());
   const real = fs.readdirSync;
-  fs.readdirSync = (p, ...a) => { if (p === '/proc') throw new Error('no proc'); return real(p, ...a); };
+  fs.readdirSync = (p, ...a) => { if (p === '/proc') throw Object.assign(new Error('no proc'), { code: 'ENOENT' }); return real(p, ...a); };
   try {
     keeps(t, /cannot check/);
     assert.strictEqual(ok(t, { manual: true }).remove, true);
@@ -268,7 +268,7 @@ test('a symlinked node_modules is kept and its target is never touched', () => {
   assert.ok(fs.existsSync(path.join(outside, 'precious.txt')));
 });
 
-test('the fallback never follows a symlink', () => {
+test('a refused removal never follows a symlink', () => {
   const r = repo();
   const t = tree(r);
   const outside = path.join(tmp, 'outside-2');
@@ -563,6 +563,291 @@ test('the sweep keeps a tree being created now, even before the hub state knows 
   assert.ok(fs.existsSync(half));
   assert.strictEqual(fs.readFileSync(state, 'utf8'), before, 'the sweep wrote hub state');
   assert.ok(!fs.existsSync(path.join(hub, 'state.json.lock')));
+});
+
+// Data-loss guards. ignoring() makes a repo that ignores the given names and tracks the given files.
+function ignoring(ignored, tracked = {}) {
+  const r = repo();
+  fs.appendFileSync(path.join(r, '.gitignore'), `${ignored.join('\n')}\n`);
+  for (const [f, body] of Object.entries(tracked)) put(r, f, body);
+  git(r, 'add', '.');
+  git(r, 'commit', '-q', '-m', 'setup');
+  return r;
+}
+function put(dir, rel, body = 'x') {
+  const p = path.join(dir, rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, body);
+}
+// A one-tree hub, so clean() sees only this tree.
+function soloHub(r) {
+  const root = path.join(tmp, `solo${n += 1}`);
+  const hub = path.join(root, 'h');
+  fs.mkdirSync(path.join(hub, 'worktrees'), { recursive: true });
+  fs.writeFileSync(path.join(hub, 'state.json'), JSON.stringify({ runs: { r1: { status: 'done', started: 1, ended: 2 } } }));
+  return { root, hub, t: hubTree(r, hub, 'r1') };
+}
+// Makes one fs call fail or answer differently for the paths `match` picks.
+function stubFs(name, match, answer, body) {
+  const orig = fs[name];
+  fs[name] = (p, ...a) => (match(String(p)) ? answer(p) : orig(p, ...a));
+  try { return body(); } finally { fs[name] = orig; }
+}
+const fail = (code) => () => { throw Object.assign(new Error(code), { code }); };
+
+test('keep: edits hidden by assume-unchanged or skip-worktree; an absent sparse file passes', () => {
+  for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+    const r = repo();
+    const { root, t } = soloHub(r);
+    git(t, 'update-index', flag, 'a.txt');
+    fs.writeFileSync(path.join(t, 'a.txt'), 'hidden edit');
+    backdate(r, t);
+    keeps(t, /hidden from git status: a\.txt/);
+    cleanup.clean({ apply: true, root });
+    assert.strictEqual(fs.readFileSync(path.join(t, 'a.txt'), 'utf8'), 'hidden edit');
+  }
+  const r = repo();
+  const t = tree(r);
+  git(t, 'update-index', '--skip-worktree', 'a.txt');
+  fs.unlinkSync(path.join(t, 'a.txt'));
+  backdate(r, t);
+  assert.strictEqual(ok(t).remove, true);
+});
+
+test('GIT_INDEX_FILE in the environment does not hide the tree\'s own index', () => {
+  const r = repo();
+  const t = tree(r);
+  git(t, 'update-index', '--skip-worktree', 'a.txt');
+  backdate(r, t);
+  process.env.GIT_INDEX_FILE = path.join(r, '.git', 'index');
+  try { keeps(t, /hidden from git status/); } finally { delete process.env.GIT_INDEX_FILE; }
+});
+
+test('keep: a git repo nested in a rebuildable folder; its siblings may still be slimmed', () => {
+  const r = ignoring(['dist'], { 'package.json': '{}' });
+  const { root, t } = soloHub(r);
+  const sub = path.join(t, 'dist', 'sub');
+  fs.mkdirSync(sub, { recursive: true });
+  git(sub, 'init', '-q');
+  git(sub, 'commit', '-q', '--allow-empty', '-m', 'unpushed');
+  put(t, 'node_modules/x.js');
+  backdate(r, t);
+  keeps(t, /git repo in dist\/sub/);
+  assert.deepStrictEqual(ok(t).rebuild, ['node_modules']);
+  cleanup.clean({ apply: true, root });
+  assert.ok(fs.existsSync(path.join(sub, '.git')));
+  assert.ok(!fs.existsSync(path.join(t, 'node_modules')));
+  for (const make of [(p) => put(p, 'node_modules/dep/.git', 'gitdir: elsewhere'), (p) => { fs.mkdirSync(path.join(p, 'node_modules')); git(p, 'init', '-q', '--bare', 'node_modules/b'); }]) {
+    const t2 = tree(r);
+    make(t2);
+    backdate(r, t2);
+    keeps(t2, /git repo in node_modules/);
+    assert.ok(!ok(t2).slim);
+  }
+});
+
+test('mountinfo: octal escapes are decoded, and only mounts at or under the tree match', () => {
+  const text = [
+    '22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw',
+    '40 22 8:1 /o /w/my\\040tree/build rw - ext4 /dev/sda1 rw',
+    '41 22 8:1 /o /w/t\\134x\\011y\\012z rw - ext4 /dev/sda1 rw',
+    '42 22 8:1 /o /w/tree2 rw - ext4 /dev/sda1 rw',
+  ].join('\n');
+  assert.deepStrictEqual(cleanup.mountPoints(text), ['/', '/w/my tree/build', '/w/t\\x\ty\nz', '/w/tree2']);
+  assert.strictEqual(cleanup.mountIn(text, '/w/my tree'), '/w/my tree/build');
+  assert.strictEqual(cleanup.mountIn(text, '/w/tree2'), '/w/tree2');
+  assert.strictEqual(cleanup.mountIn(text, '/w/tree'), null);
+});
+
+test('keep: unreadable mountinfo (Linux)', { skip: process.platform !== 'linux' }, () => {
+  const t = tree(repo());
+  for (const answer of [fail('EACCES'), () => '']) {
+    stubFs('readFileSync', (p) => p === '/proc/self/mountinfo', answer, () => keeps(t, /cannot check mounts/));
+  }
+});
+
+test('a mount that appears after the verdict stops the removal and the slim (Linux)', { skip: process.platform !== 'linux' }, () => {
+  const r = repo();
+  const t = tree(r);
+  put(t, 'node_modules/x.js');
+  backdate(r, t);
+  const info = ok(t);
+  assert.strictEqual(info.remove, true);
+  stubFs('readFileSync', (p) => p === '/proc/self/mountinfo', () => `40 22 8:1 /o ${t}/node_modules rw - ext4 /dev/sda1 rw\n`, () => {
+    const res = cleanup.remove(info);
+    assert.strictEqual(res.removed, false);
+    assert.match(res.error, /mount/);
+    assert.throws(() => cleanup.deleteRebuildable(info), /mount/);
+  });
+  assert.ok(fs.existsSync(path.join(t, 'node_modules', 'x.js')));
+});
+
+test('keep, unslimmed: a bind mount in a rebuildable folder (root)', (ctx) => {
+  if (process.platform !== 'linux' || process.getuid() !== 0) return ctx.skip('needs root on Linux');
+  const r = repo();
+  const { root, t } = soloHub(r);
+  const outside = path.join(tmp, 'mounted');
+  put(outside, 'precious.txt');
+  const at = path.join(t, 'node_modules');
+  fs.mkdirSync(at);
+  fs.writeFileSync(path.join(t, 'a.txt'), 'edited');
+  backdate(r, t);
+  if (spawnSync('mount', ['--bind', outside, at]).status !== 0) return ctx.skip('mount does not work here');
+  try {
+    keeps(t, /mounted/);
+    assert.ok(!ok(t).slim);
+    cleanup.clean({ apply: true, root });
+    assert.ok(fs.existsSync(path.join(outside, 'precious.txt')));
+  } finally { spawnSync('umount', [at]); }
+});
+
+test('keep: secrets and databases in a rebuildable folder, but not in node_modules', () => {
+  const r = ignoring(['dist'], { 'package.json': '{}' });
+  for (const name of ['.env.local', 'server.pem', 'id.KEY', 'app.sqlite3', 'app.sqlite-wal', 'app.db', 'settings.local']) {
+    const t = tree(r);
+    put(t, `dist/deep/${name}`);
+    backdate(r, t);
+    keeps(t, new RegExp(`ignored file kept: dist/deep/${name.replace(/\./g, '\\.')}`));
+    assert.ok(!ok(t).slim, name);
+  }
+  const t = tree(r);
+  put(t, 'node_modules/pkg/cert.pem');
+  put(t, 'dist/node_modules/pkg/cert.pem');
+  put(t, 'dist/app.js');
+  backdate(r, t);
+  assert.strictEqual(ok(t).remove, true);
+});
+
+test('ambiguous folder names are build output only beside or below a tracked build manifest', () => {
+  const names = ['build', 'dist', 'target', 'coverage', '.cache'];
+  const bare = ignoring(names);
+  for (const name of names) {
+    const t = tree(bare);
+    put(t, `${name}/notes.txt`);
+    put(t, 'node_modules/x.js');
+    backdate(bare, t);
+    keeps(t, /no tracked build manifest/);
+    assert.deepStrictEqual(ok(t).rebuild, ['node_modules']);
+  }
+  const r = ignoring(names, { 'pkg/Cargo.toml': '', 'pkg/src/a.rs': '', 'other/a.txt': '' });
+  const good = tree(r);
+  put(good, 'pkg/target/o');
+  put(good, 'pkg/src/dist/o');
+  backdate(r, good);
+  assert.strictEqual(ok(good).remove, true);
+  const sibling = tree(r);
+  put(sibling, 'other/dist/o');
+  backdate(r, sibling);
+  keeps(sibling, /no tracked build manifest/);
+  const loose = tree(bare);
+  put(loose, 'build/o');
+  put(loose, 'Makefile'); // untracked, so no evidence
+  backdate(bare, loose);
+  assert.ok(!ok(loose).slim);
+});
+
+test('keep: a scan of a rebuildable folder that runs out of time or cannot read', () => {
+  const r = repo();
+  const t = tree(r);
+  put(t, 'node_modules/p/x.js');
+  backdate(r, t);
+  keeps(t, /not fully scanned/, { scanMs: -1 });
+  stubFs('readdirSync', (p) => p === path.join(t, 'node_modules', 'p'), fail('EACCES'), () => keeps(t, /not fully scanned/));
+});
+
+test('keep: a commit only the tree\'s HEAD reflog holds, also after an amend', () => {
+  const r = repo();
+  const { root, t } = soloHub(r);
+  git(t, 'checkout', '-q', '--detach');
+  git(t, 'commit', '-q', '--allow-empty', '-m', 'lost');
+  const sha = git(t, 'rev-parse', 'HEAD');
+  git(t, 'reset', '-q', '--hard', 'HEAD~1');
+  backdate(r, t);
+  keeps(t, /only its reflog has/);
+  cleanup.clean({ apply: true, root });
+  assert.ok(fs.existsSync(t));
+  git(r, 'branch', 'saved', sha);
+  assert.strictEqual(ok(t).remove, true, 'a ref holds it now');
+  const t2 = tree(r);
+  git(t2, 'commit', '-q', '--allow-empty', '-m', 'one');
+  git(t2, 'commit', '-q', '--amend', '--allow-empty', '-m', 'two');
+  backdate(r, t2);
+  keeps(t2, /only its reflog has/);
+});
+
+test('a reflog entry whose commit is gone does not keep the tree; an unreadable reflog does', () => {
+  const r = repo();
+  const t = tree(r);
+  const log = path.join(git(t, 'rev-parse', '--path-format=absolute', '--git-dir'), 'logs', 'HEAD');
+  const line = fs.readFileSync(log, 'utf8');
+  fs.writeFileSync(log, line + line.replace(/^\S+ \S+/, `${'1'.repeat(40)} ${'2'.repeat(40)}`));
+  backdate(r, t);
+  assert.strictEqual(ok(t).remove, true);
+  stubFs('readFileSync', (p) => p === log, fail('EACCES'), () => keeps(t, /reflog/));
+});
+
+test('keep: a process elsewhere has a file in the tree open (Linux)', { skip: process.platform !== 'linux' }, () => {
+  const t = tree(repo());
+  const fd = fs.openSync(path.join(t, 'a.txt'), 'r');
+  try { keeps(t, /process is using/, { manual: true }); } finally { fs.closeSync(fd); }
+  assert.strictEqual(ok(t, { manual: true }).remove, true);
+});
+
+test('keep by hand: a process whose cwd or files cannot be read; kernel threads are skipped (Linux)', { skip: process.platform !== 'linux' }, () => {
+  const t = tree(repo());
+  stubFs('readlinkSync', (p) => p === '/proc/1/cwd', fail('EACCES'), () => keeps(t, /cannot check/, { manual: true }));
+  stubFs('readdirSync', (p) => p === '/proc/1/fd', fail('EACCES'), () => keeps(t, /cannot check/, { manual: true }));
+  const kernel = (p) => { const m = /^\/proc\/(\d+)\/cwd$/.exec(p); return Boolean(m) && cleanup.notUserProcess(m[1]); };
+  stubFs('readlinkSync', kernel, fail('EACCES'), () => assert.strictEqual(ok(t, { manual: true }).remove, true));
+  assert.strictEqual(cleanup.notUserProcess(process.pid), false);
+});
+
+test('if git refuses, the tree and its rebuildable folders stay and git\'s reason is reported', () => {
+  const r = repo();
+  const t = tree(r);
+  put(t, 'node_modules/x.js');
+  backdate(r, t);
+  const info = ok(t);
+  assert.strictEqual(info.remove, true);
+  fs.writeFileSync(path.join(t, 'late.txt'), 'x');
+  const res = cleanup.remove(info);
+  assert.strictEqual(res.removed, false);
+  assert.match(res.error, /modified or untracked/);
+  assert.ok(fs.existsSync(path.join(t, 'node_modules', 'x.js')));
+});
+
+test('--apply inspects again right before it acts, with the hub state of that moment', () => {
+  const late = (change) => {
+    const r = repo();
+    const { root, hub, t } = soloHub(r);
+    put(t, 'node_modules/x.js');
+    backdate(r, t);
+    let done = false;
+    // The change lands after the first verdict, as the hub state is read for the second one.
+    const orig = fs.readFileSync;
+    const seen = { n: 0 };
+    fs.readFileSync = (p, ...a) => {
+      if (String(p).endsWith('state.json') && (seen.n += 1) === 2) { done = true; change(t, hub); }
+      return orig(p, ...a);
+    };
+    let out;
+    try { out = cleanup.clean({ apply: true, root }); } finally { fs.readFileSync = orig; }
+    assert.ok(done, 'the hub state was not read again');
+    assert.ok(fs.existsSync(path.join(t, 'node_modules', 'x.js')));
+    assert.strictEqual(out.freed, 0);
+    return out.rows[0].info.reason;
+  };
+  assert.match(late((t) => fs.writeFileSync(path.join(t, '.env'), 'S=1')), /active|ignored file/);
+  assert.match(late((t, hub) => fs.writeFileSync(path.join(hub, 'state.json'), JSON.stringify({ runs: { r1: { status: 'running', started: Date.now() } } }))), /still running/);
+});
+
+test('removing one tree leaves the records of another whose folder is missing', () => {
+  const r = repo();
+  const { root } = soloHub(r);
+  const away = tree(r); // e.g. on a disk that is not mounted now
+  fs.renameSync(away, `${away}.moved`);
+  assert.strictEqual(cleanup.clean({ apply: true, root }).rows[0].result.removed, true);
+  assert.ok(git(r, 'worktree', 'list').includes(away));
 });
 
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
