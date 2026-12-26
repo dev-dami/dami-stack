@@ -7,11 +7,12 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline');
 const test = require('node:test');
+const { withoutRepoEnv } = require('../mcp/repo-env');
 
 const SERVER = path.join(__dirname, '..', 'bin', 'dami-mcp.js');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-salvage-'));
 const fakeAgent = path.join(tmp, 'fake-agent.js');
-const fakeCli = path.join(tmp, 'fake-agent');
+const fakeCli = path.join(tmp, process.platform === 'win32' ? 'fake-agent.cmd' : 'fake-agent');
 fs.writeFileSync(fakeAgent, `
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
@@ -50,22 +51,22 @@ process.stdin.on('end', () => {
   console.log('started \\x1b[31mwork\\x1b[0m');
   setTimeout(() => {}, 300000);
 });`);
-fs.writeFileSync(fakeCli, `#!/bin/sh\nexec node "${fakeAgent}" "$@"\n`);
-fs.chmodSync(fakeCli, 0o755);
+fs.writeFileSync(fakeCli, process.platform === 'win32' ? `@node "${fakeAgent}" %*\r\n` : `#!/bin/sh\nexec node "${fakeAgent}" "$@"\n`);
+if (process.platform !== 'win32') fs.chmodSync(fakeCli, 0o755);
 
 function repo(name) {
   const dir = path.join(tmp, name);
   fs.mkdirSync(dir);
-  const g = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'ignore' });
+  const g = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'ignore', env: withoutRepoEnv() });
   g('init', '-q'); fs.writeFileSync(path.join(dir, '.gitignore'), '*.log\n'); fs.writeFileSync(path.join(dir, 'a.txt'), 'a');
   g('add', '-A'); g('commit', '-qm', 'init');
   return dir;
 }
-const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8' }).trim();
+const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', env: withoutRepoEnv() }).trim();
 
-function connect(cwd) {
+function connect(cwd, extraEnv = {}) {
   const child = spawn(process.execPath, [SERVER], {
-    env: { ...process.env, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_HUB_CWD: cwd, DAMI_AGENT: '', DAMI_CLI_CODEX: fakeCli, DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), DAMI_HOST_CHECK: '0' },
+    env: { ...process.env, DAMI_HUB_DIR: path.join(tmp, 'hub'), DAMI_HUB_CWD: cwd, DAMI_AGENT: '', DAMI_CLI_CODEX: fakeCli, DAMI_HOSTS_FILE: path.join(tmp, 'hosts.json'), DAMI_HOST_CHECK: '0', ...extraEnv },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const waiting = new Map();
@@ -317,6 +318,108 @@ test('a lock file left by a killed git is named, and the edits are saved all the
   assert.ok(fs.existsSync(lock) && fs.existsSync(path.join(tree, 'wip.txt')));
 });
 
+test('a git timeout that is no positive whole number is ignored, and the run finishes', async () => {
+  await Promise.all(['1.5', '-1', 'Infinity'].map(async (value, i) => {
+    const cwd = repo(`v${i}`);
+    const hub = connect(cwd, { DAMI_GIT_TIMEOUT_MS: value }); await hub.ready;
+    const r = await hub.call('team_ask', { to: 'codex', mode: 'write', isolate: true, timeout_minutes: 0.05, message: 'please edit' });
+    const run = await finished(hub, r.id).finally(() => hub.close());
+    assert.strictEqual(run.status, 'timed-out', value);
+    assert.strictEqual(git(cwd, 'show', `${run.branch}:wip.txt`), 'unfinished', value);
+  }));
+});
+
+test('a save that throws still ends the run, with the reason', async () => {
+  const preload = path.join(tmp, 'throwing-salvage.js');
+  const target = JSON.stringify(path.join(__dirname, '..', 'mcp', 'salvage.js'));
+  fs.writeFileSync(preload, `require(${target}).salvage = () => { throw new Error('boom in the save'); };`);
+  const hub = connect(repo('v9'), { NODE_OPTIONS: `--require ${JSON.stringify(preload)}` }); await hub.ready;
+  const r = await hub.call('team_ask', { to: 'codex', mode: 'write', isolate: true, timeout_minutes: 0.05, message: 'please edit' });
+  const run = await finished(hub, r.id).finally(() => hub.close());
+  assert.strictEqual(run.status, 'timed-out');
+  assert.match(run.error, /^No reply within 0\.05 minutes\. Could not save .*boom in the save/);
+});
+
+// Runs save with a git on PATH that, right before the first call of a verb, checks out the main
+// repo's branch in the tree, as a person might. Returns the note, the branch and its index then.
+function checkoutAt(verbs, name, force = '') {
+  const left = leftover(name, ({ g, write }) => {
+    write('step.txt', 'one'); g('add', '-A'); g('commit', '-qm', 'step one');
+    write('a.txt', 'edited'); write('wip.txt', 'w');
+  });
+  const base = git(left.cwd, 'branch', '--show-current');
+  const bin = path.join(tmp, `${name}-bin`);
+  const seen = path.join(bin, 'index');
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+for a in "$@"; do
+  case "$a" in ${verbs})
+    if [ ! -e "${seen}" ]; then
+      (unset GIT_INDEX_FILE; "${real}" -C "${left.tree}" checkout -q ${force} --ignore-other-worktrees "${base}") || exit 9
+      cp "$("${real}" -C "${left.tree}" rev-parse --absolute-git-dir)/index" "${seen}"
+    fi ;;
+  esac
+done
+exec "${real}" "$@"
+`, { mode: 0o755 });
+  const PATH = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+  let saved;
+  try { saved = left.save(); } finally { process.env.PATH = PATH; }
+  const index = fs.readFileSync(path.join(path.dirname(left.lock), 'index'), 'hex');
+  assert.strictEqual(git(left.cwd, 'rev-parse', base), left.start, `${verbs}: the checked-out branch moved`);
+  assert.ok(fs.existsSync(seen), `${verbs}: never called`);
+  assert.strictEqual(git(left.tree, 'symbolic-ref', '--short', 'HEAD'), base);
+  assert.ok(!fs.existsSync(left.lock));
+  return { ...left, base, saved, index, indexThen: fs.readFileSync(seen, 'hex') };
+}
+
+test('another branch checked out while the files are read: it stays put, the edits go to a new branch', posixOnly, () => {
+  const { cwd, base, saved, index, indexThen } = checkoutAt('write-tree', 'c1');
+  assert.ok(saved.note.includes(`was on branch ${base}, not dami/r1`), saved.note);
+  assert.match(saved.note, /edits are on dami\/r1-unfinished\. 1 commit is on dami\/r1\./);
+  assert.deepStrictEqual(['a.txt', 'wip.txt'].map((f) => git(cwd, 'show', `dami/r1-unfinished:${f}`)), ['edited', 'w']);
+  assert.strictEqual(git(cwd, 'log', '-1', '--format=%s', 'dami/r1'), 'step one');
+  assert.strictEqual(index, indexThen, 'the index was changed');
+});
+
+test('another branch checked out while the edits are committed: they are still on the run\'s branch', posixOnly, () => {
+  for (const [verbs, name] of [['commit|commit-tree', 'c2'], ['update-ref', 'c3']]) {
+    const { cwd, saved, index, indexThen } = checkoutAt(verbs, name);
+    assert.match(saved.note, /^1 commit and unfinished edits are on dami\/r1\..*its index was left alone\./);
+    assert.deepStrictEqual(git(cwd, 'show', '--name-only', '--format=', 'dami/r1').split('\n'), ['a.txt', 'wip.txt']);
+    assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'edited');
+    assert.strictEqual(index, indexThen, 'the index was changed');
+  }
+  // Git refuses a plain checkout here: the index is behind the new commit.
+  const { cwd, tree } = checkoutAt('reset', 'c4', '--force');
+  assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'edited');
+  assert.strictEqual(git(tree, 'diff', '--cached', '--name-only'), '', 'the index matches the branch now checked out');
+});
+
+test('if the run\'s branch cannot be moved, the edits go to a new branch and the note says so', () => {
+  const { cwd, start, tree, save } = leftover('c5', ({ cwd: main, write }) => {
+    fs.writeFileSync(path.join(main, '.git', 'refs', 'heads', 'dami', 'r1.lock'), '');
+    write('wip.txt', 'w');
+  });
+  const saved = save();
+  assert.match(saved.note, /^dami\/r1 could not be moved \(git: .*\), so the unfinished edits are on dami\/r1-unfinished\./);
+  assert.strictEqual(git(cwd, 'show', 'dami/r1-unfinished:wip.txt'), 'w');
+  assert.strictEqual(git(cwd, 'rev-parse', 'dami/r1'), start);
+  assert.strictEqual(git(tree, 'status', '--porcelain'), '?? wip.txt');
+});
+
+test('a split index is saved and follows the commit', () => {
+  const { cwd, tree, save } = leftover('c6', ({ g, write }) => {
+    g('update-index', '--split-index');
+    write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'later'); write('wip.txt', 'w');
+  });
+  save();
+  assert.deepStrictEqual(['dami/r1:a.txt', 'dami/r1:wip.txt', 'dami/r1-staged:a.txt'].map((p) => git(cwd, 'show', p)), ['later', 'w', 'staged']);
+  assert.strictEqual(git(tree, 'status', '--porcelain'), '');
+});
+
 test('staged content that differs from the files is kept on its own branch', () => {
   const a = leftover('s1', ({ g, write }) => { write('a.txt', 'staged'); g('add', 'a.txt'); write('a.txt', 'later'); });
   const both = a.save();
@@ -344,7 +447,7 @@ test('staged content that differs from the files is kept on its own branch', () 
 });
 
 test('an unmerged index keeps every stage', () => {
-  const { cwd, save } = leftover('s5', ({ g, write }) => {
+  const { cwd, tree, save } = leftover('s5', ({ g, write }) => {
     g('checkout', '-qb', 'other'); write('a.txt', 'theirs'); g('commit', '-qam', 'theirs');
     g('checkout', '-q', 'dami/r1'); write('a.txt', 'ours'); g('commit', '-qam', 'ours');
     try { g('merge', 'other'); } catch { /* conflict */ }
@@ -356,6 +459,12 @@ test('an unmerged index keeps every stage', () => {
   assert.deepStrictEqual(['stage-1/a.txt', 'stage-2/a.txt', 'stage-3/a.txt', 'stage-0/n.txt'].map(at), ['a', 'ours', 'theirs', 'staged']);
   assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'half resolved');
   assert.match(saved.note, /one folder per merge stage, is on dami\/r1-staged\./);
+  // The commit has both parents. The merge state stays, and concluding it by hand undoes nothing.
+  assert.strictEqual(git(cwd, 'rev-parse', 'dami/r1^2'), git(cwd, 'rev-parse', 'other'));
+  assert.match(saved.note, /until `git merge --quit`/);
+  git(tree, 'merge', '--quit');
+  assert.strictEqual(git(tree, 'status', '--porcelain'), '');
+  assert.strictEqual(git(cwd, 'show', 'dami/r1:a.txt'), 'half resolved');
 });
 
 test('if the staged content cannot be kept, the real index is not replaced', () => {

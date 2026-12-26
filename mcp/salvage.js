@@ -177,31 +177,12 @@ function headState(tree) {
   return { current: name.ok ? name.out.replace(/^refs\/heads\//, '') : null, head: git(tree, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']).out };
 }
 
-// What git itself removes when a commit concludes a merge, cherry-pick or revert.
-const MERGE_STATE = ['MERGE_HEAD', 'MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'AUTO_MERGE', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'SQUASH_MSG'];
-
-// Makes the scratch index, which matches the commit just made, the real one, as long as HEAD is
-// still on the branch. git reset would follow whatever HEAD names by then; holding index.lock
-// keeps a checkout out between the look at HEAD and the swap. Returns false when HEAD has moved.
-function followCommit(tree, gitDir, scratch, branch, sha) {
-  const real = path.join(gitDir, 'index');
-  const lock = `${real}.lock`;
-  try { fs.closeSync(fs.openSync(lock, 'wx')); } catch (e) { throw new Error(e.code === 'EEXIST' ? `${lock} exists` : e.message); }
-  try {
-    const { current, head } = headState(tree);
-    if (current !== branch || head !== sha) return false;
-    copyIndex(scratch, lock);
-    fs.renameSync(lock, real);
-  } finally { fs.rmSync(lock, { force: true }); }
-  for (const f of MERGE_STATE) fs.rmSync(path.join(gitDir, f), { force: true });
-  return true;
-}
-
 // Save what an isolated write run left. The caller has already ended the process group.
 // Everything is staged in a copy of the index, so a failure at any step leaves the tree and its
 // real index as they were. On the run's own branch the leftovers become a commit there, and the
 // real index then follows it. Someone may check out another branch meanwhile, so nothing is
 // committed through HEAD: the branch is moved by name, from the commit the edits were read on.
+// A merge the agent had begun gets its parents in that commit; its state files stay.
 // In any other state (the agent switched branch or detached HEAD, or the branch can't be moved)
 // HEAD, the real index and every existing branch stay as they are: the work goes into a new
 // branch dami/<id>-unfinished. Staged content that the files no longer hold goes to a new
@@ -241,6 +222,7 @@ function salvage(hubDir, run, id, status) {
   let onBranch = false;
   let refused = '';
   let movedOn = false;
+  let merging = false;
   let problem = '';
   let indexProblem = '';
 
@@ -293,8 +275,9 @@ function salvage(hubDir, run, id, status) {
     const subject = `dami: unfinished work from ${id} (${status})`;
     if (written && written !== must(tree, ['rev-parse', `${head}^{tree}`])) {
       savedLinks(tree, head, written).forEach((p) => inner.add(p));
-      const merging = path.join(gitDir, 'MERGE_HEAD');
-      const others = current === run.branch && fs.existsSync(merging) ? fs.readFileSync(merging, 'utf8').split('\n').filter(Boolean) : [];
+      const mergeHead = path.join(gitDir, 'MERGE_HEAD');
+      merging = current === run.branch && fs.existsSync(mergeHead);
+      const others = merging ? fs.readFileSync(mergeHead, 'utf8').split('\n').filter(Boolean) : [];
       const sha = must(tree, ['commit-tree', written, ...[head, ...others].flatMap((p) => ['-p', p]), '-m', subject]);
       if (current === run.branch) {
         const ref = git(tree, ['update-ref', '--no-deref', '-m', subject, `refs/heads/${run.branch}`, sha, head]);
@@ -304,7 +287,14 @@ function salvage(hubDir, run, id, status) {
       if (!onBranch) holder = newBranch(tree, holder, sha);
       edits = true;
       if (onBranch) {
-        try { movedOn = !followCommit(tree, gitDir, index, run.branch, sha); } catch (e) { indexProblem = e.message; }
+        const now = headState(tree);
+        movedOn = now.current !== run.branch || now.head !== sha;
+        if (!movedOn) {
+          // With a path, git reset changes the index alone. Without one it also writes the commit
+          // it read back through HEAD, which by then may name another branch.
+          const reset = git(tree, ['reset', '-q', '--', '.']);
+          if (!reset.ok) indexProblem = reset.err || 'git reset failed';
+        }
       }
     } else if (!current && head && count(head) > 0) {
       holder = newBranch(tree, holder, head);
@@ -336,7 +326,8 @@ function salvage(hubDir, run, id, status) {
   if (edits && unmerged) notes.push('The edits contain conflict markers.');
   if (stagedKept) notes.push(`${stages ? 'The unmerged index, one folder per merge stage, is' : 'Staged content that differs from the files is'} on ${staged}.`);
   if (indexProblem) notes.push(`The edits are committed, but the folder's index still shows the old state (git: ${short(indexProblem)}).`);
-  if (movedOn) notes.push('Another branch was checked out in that folder meanwhile, so its index was left alone.');
+  if (movedOn) notes.push('Another branch or commit was checked out in that folder meanwhile, so its index was left alone.');
+  if (onBranch && merging && !movedOn) notes.push('That commit concludes the merge the agent had begun; git still shows it as in progress in that folder until `git merge --quit`.');
   notes.push(...left);
   if (inner.size) notes.push(`Work inside a submodule or nested repo is not saved, at most the id of its commit; it was left in that folder: ${nameSome([...inner])}.`);
   return finish();
