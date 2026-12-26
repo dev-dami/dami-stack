@@ -6,9 +6,15 @@ const path = require('path');
 const { command, threadLimits, which } = require('./agents');
 const hosts = require('./hosts');
 const { nextId, withState } = require('./store');
-const { capture, killGroup, salvage } = require('./salvage');
+const { capture, killGroup, salvage, withoutRepoEnv } = require('./salvage');
 
 const [dir, id] = process.argv.slice(2);
+
+// A GIT_DIR and the like, inherited from the hub's caller, would point the agent's git and the
+// git calls for remote runs at another repo.
+const kept = withoutRepoEnv();
+Object.keys(process.env).filter((name) => !(name in kept)).forEach((name) => { delete process.env[name]; });
+
 const MAX_REPLY = 20000;
 const MAX_MESSAGE = 3500;
 const stripAnsi = (text) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
