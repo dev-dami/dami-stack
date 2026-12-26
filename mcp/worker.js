@@ -6,9 +6,15 @@ const path = require('path');
 const { command, threadLimits, which } = require('./agents');
 const hosts = require('./hosts');
 const { nextId, withState } = require('./store');
-const { capture, killGroup, salvage } = require('./salvage');
+const { capture, killGroup, salvage, withoutRepoEnv } = require('./salvage');
 
 const [dir, id] = process.argv.slice(2);
+
+// A GIT_DIR and the like, inherited from the hub's caller, would point the agent's git and the
+// git calls for remote runs at another repo.
+const kept = withoutRepoEnv();
+Object.keys(process.env).filter((name) => !(name in kept)).forEach((name) => { delete process.env[name]; });
+
 const MAX_REPLY = 20000;
 const MAX_MESSAGE = 3500;
 const stripAnsi = (text) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
@@ -32,6 +38,13 @@ function finish(fields) {
 
 // A reply that starts with BLOCKED: is the agent saying it could not do the task.
 const blocked = (reply) => (/^BLOCKED:/.test(reply) ? reply.replace(/^BLOCKED:\s*/, '') : null);
+
+// The part of a reply that is stored: its end, or its start when it is a BLOCKED reply, so a
+// long one still counts as blocked. head is given when text may have lost its start.
+function clip(text, head = text) {
+  const start = stripAnsi(head).trim();
+  return blocked(start) === null ? stripAnsi(text).trim().slice(-MAX_REPLY) : start.slice(0, MAX_REPLY);
+}
 
 // After the process group is dead: save what an isolated write run left, then record the end.
 function endRun(run, status, error, reply) {
@@ -71,7 +84,7 @@ function main() {
   let ending = false;
   const replyText = () => {
     const fromFile = replyFile && fs.existsSync(replyFile) ? fs.readFileSync(replyFile, 'utf8') : '';
-    return stripAnsi(fromFile || out.tail()).trim().slice(-MAX_REPLY);
+    return fromFile ? clip(fromFile) : clip(out.tail(), out.head());
   };
   // Ends the group, then saves leftover work: the group must be dead before git reads the tree.
   const endEarly = async (status, error) => {
@@ -168,7 +181,7 @@ function remote() {
   child.on('close', (code) => {
     clearTimeout(timer);
     clearInterval(stopWatch);
-    const reply = stripAnsi(out).trim().slice(-MAX_REPLY);
+    const reply = clip(out);
     const fields = { reply };
     if (code === 0 && run.mode === 'write') {
       try {

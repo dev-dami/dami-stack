@@ -7,6 +7,7 @@ const { KINDS, which } = require('./agents');
 const cleanup = require('./cleanup');
 const hosts = require('./hosts');
 const remote = require('./remote-control');
+const { withoutRepoEnv } = require('./salvage');
 const { nextId, teamId, withState } = require('./store');
 
 const STACK = path.resolve(__dirname, '..');
@@ -144,7 +145,7 @@ function inbox({ dir, me }) {
 function makeWorktree(cwd, dir, id) {
   const tree = path.join(dir, 'worktrees', id);
   const branch = `dami/${id}`;
-  const r = spawnSync('git', ['-C', cwd, 'worktree', 'add', '-b', branch, tree], { encoding: 'utf8', windowsHide: true });
+  const r = spawnSync('git', ['-C', cwd, 'worktree', 'add', '-b', branch, tree], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
   if (r.status !== 0) throw new Error(`Could not create a worktree: ${r.stderr.trim()}`);
   return { tree, branch };
 }
@@ -277,7 +278,7 @@ function ask({ dir, me, cwd }, args) {
   }
   if (!host && run.branch) {
     // Only a worktree the hub made gets its leftover work saved when the run is cut short.
-    const head = spawnSync('git', ['-C', run.cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
+    const head = spawnSync('git', ['-C', run.cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
     if (head.status === 0) Object.assign(run, { isolated: true, start: head.stdout.trim() });
   }
   const runDir = path.join(dir, 'runs', id);
