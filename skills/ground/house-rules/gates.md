@@ -37,7 +37,7 @@ One line, then show the thing.
 - The lead passes an OK down only as a scoped grant in the packet's `Limits`: `Granted: push agent/x, open PR`. Never relay it as pasted prose ("X approved", "X said push"), and never flip a push or no-push limit mid-run without a fresh user message.
 - Under autopilot the lead pre-grants outward steps in packet `Limits`, so workers never stop for them.
 - Never invent a limit stricter than the prefs or the user's latest message. The latest message beats an older pref.
-- Attribution on commits and PRs: use exactly what the host's attribution reminder says, unless the prefs carry an `attribution:` line, which wins. Never invent, rename or strip trailers on your own (a session link stays out of PR bodies unless prefs ask), never install a hook to change them (G3), and write no memory about it unless asked. Workers take the attribution line from the packet. If the user objects after commits exist, fix only unpushed commits; rewriting pushed history is G2.
+- Attribution on commits and PRs: use exactly what the host's attribution reminder says, unless the prefs carry an `attribution:` line, which wins. Never invent, rename or strip trailers on your own (no session link in a PR body unless prefs ask; a ban in the user's own instructions still wins), never install a hook to change them (G3), and write no memory about it unless asked. Workers take the attribution line from the packet. If the user objects after commits exist, fix only unpushed commits; rewriting pushed history is G2.
 - A user correction about conduct (attribution, tags, tone) belongs in `~/.dami/prefs.md`, so every session gets it, not only in project memory: propose the line, and the user's yes adds it.
 
 ## Standing OK

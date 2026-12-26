@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { withoutRepoEnv } = require('../mcp/repo-env');
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-repoenv-'));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -12,7 +13,7 @@ test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 function makeRepo(name, text) {
   const repo = path.join(tmp, name);
   fs.mkdirSync(repo);
-  const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8', env: { ...process.env, GIT_DIR: undefined } });
+  const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8', env: withoutRepoEnv() });
   git('init', '-q');
   fs.writeFileSync(path.join(repo, 'f.txt'), text);
   git('add', '-A');
@@ -44,16 +45,17 @@ test('pushing a folder to a host sends that folder, not the repo GIT_DIR names',
   const fakeSsh = path.join(tmp, 'fake-ssh.js');
   fs.writeFileSync(fakeSsh, `
 const { spawnSync } = require('child_process');
+const { withoutRepoEnv } = require(${JSON.stringify(path.join(__dirname, '..', 'mcp', 'repo-env'))});
 const args = process.argv.slice(2);
 let i = 0;
 while (args[i] && args[i].startsWith('-')) i += args[i] === '-T' ? 1 : 2;
 const r = spawnSync('/bin/bash', ['-c', args.slice(i + 1).join(' ')], {
-  stdio: 'inherit', cwd: ${JSON.stringify(remoteHome)}, env: { ...process.env, GIT_DIR: undefined, HOME: ${JSON.stringify(remoteHome)} },
+  stdio: 'inherit', cwd: ${JSON.stringify(remoteHome)}, env: { ...withoutRepoEnv(), HOME: ${JSON.stringify(remoteHome)} },
 });
 process.exit(r.status === null ? 1 : r.status);`);
   const hosts = require('../mcp/hosts');
   const sent = withEnv({ DAMI_SSH: fakeSsh, GIT_DIR: path.join(b.repo, '.git') }, () => hosts.pushUp({ name: 'box', ssh: 'box', root: 'dami' }, a.repo, 'pa-repo', 'run-1'));
   assert.strictEqual(sent, a.head);
-  const remote = spawnSync('git', ['-C', path.join(remoteHome, 'dami', 'pa-repo'), 'rev-parse', 'refs/heads/run-1'], { encoding: 'utf8', env: { ...process.env, GIT_DIR: undefined } });
+  const remote = spawnSync('git', ['-C', path.join(remoteHome, 'dami', 'pa-repo'), 'rev-parse', 'refs/heads/run-1'], { encoding: 'utf8', env: withoutRepoEnv() });
   assert.strictEqual(remote.stdout.trim(), a.head);
 });
