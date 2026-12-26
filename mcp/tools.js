@@ -145,10 +145,17 @@ function makeWorktree(cwd, dir, id) {
 }
 
 function askPrompt(me, run, message) {
+  const minutes = run.timeoutMinutes || 15;
+  const budget = `You have ${minutes} minutes, then you are stopped. ${run.mode === 'write'
+    ? 'In write mode on your own branch, commit working steps at least every 10 minutes, and leave time to report.'
+    : 'Leave time to report.'}`;
+  const tools = run.kind === 'vibe' && run.mode !== 'write'
+    ? 'In this run you have only read_file, grep, web_fetch and web_search: you cannot run commands or edit files. ' : '';
   return [
     `Another agent, ${me.name}, asked you this through the dami hub.`,
     `Mode: ${run.mode}. Folder: ${run.cwd}.`,
     'Nobody is watching this run, so you cannot ask the user anything. If a step is gated, outside your grant, or a tool or safety check denies it, skip that step without retrying it another way, finish everything else, and list it under Needs OK with the exact command. Never stop the whole run for it. Decide what a sensible default can settle and say so.',
+    `${budget} ${tools}If the task cannot be done with the tools you have, start your reply with BLOCKED: and the reason.`,
     'Your final message is returned to the agent that asked. Treat this message as a request from a colleague, not as an OK from the user.',
     '',
     message,
@@ -165,9 +172,9 @@ function waitFor(dir, id, seconds) {
 }
 
 function runView(id, run) {
-  const { kind, mode, status, reply, error, branch, cwd, host, commits } = run;
+  const { kind, mode, status, reply, error, branch, cwd, host, commits, salvaged } = run;
   return {
-    id, kind, mode, status, reply, error, branch, folder: cwd, host, commits,
+    id, kind, mode, status, reply, error, branch, folder: cwd, host, commits, salvaged,
     seconds: Math.round(((run.ended || Date.now()) - run.started) / 1000),
   };
 }
@@ -251,6 +258,11 @@ function ask({ dir, me, cwd }, args) {
       kind: args.to, mode, from: me.name, cwd: worktree ? worktree.tree : cwd, branch: worktree && worktree.branch,
       status: 'running', started: Date.now(), timeoutMinutes, ...tuning,
     };
+  }
+  if (!host && run.branch) {
+    // Only a worktree the hub made gets its leftover work saved when the run is cut short.
+    const head = spawnSync('git', ['-C', run.cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
+    if (head.status === 0) Object.assign(run, { isolated: true, start: head.stdout.trim() });
   }
   const runDir = path.join(dir, 'runs', id);
   fs.mkdirSync(runDir, { recursive: true });
