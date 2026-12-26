@@ -8,12 +8,13 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { withoutRepoEnv } = require('../mcp/repo-env');
 
 const MAP = path.resolve(__dirname, '..', 'skills', 'ground', 'house-rules', 'routing-map.md');
 const PREFS_LIMIT = 1500;
 
 function git(args) {
-  const r = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+  const r = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, env: { ...withoutRepoEnv(), GIT_OPTIONAL_LOCKS: '0' } });
   return r.status === 0 ? r.stdout.trim() : null;
 }
 

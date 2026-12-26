@@ -5,6 +5,7 @@ const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { withoutRepoEnv } = require('./repo-env');
 
 const KIND_PATHS = 'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/usr/local/bin:$PATH"';
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -103,7 +104,7 @@ const repoName = (cwd, team) => `${path.basename(path.resolve(cwd)).toLowerCase(
 function gitLocal(cwd, args, timeoutMs = 120000, extraEnv = {}) {
   return spawnSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8', windowsHide: true, timeout: timeoutMs,
-    env: { ...process.env, GIT_SSH_COMMAND: `${sshForGit()} -o BatchMode=yes -o ConnectTimeout=15`, GIT_TERMINAL_PROMPT: '0', ...extraEnv },
+    env: { ...withoutRepoEnv(), GIT_SSH_COMMAND: `${sshForGit()} -o BatchMode=yes -o ConnectTimeout=15`, GIT_TERMINAL_PROMPT: '0', ...extraEnv },
   });
 }
 

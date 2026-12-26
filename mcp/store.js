@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { withoutRepoEnv } = require('./repo-env');
 
 const LOCK_STALE_MS = 10000;
 const LOCK_WAIT_MS = 8000;
@@ -14,7 +15,7 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 
 // Worktrees of a repo share a root commit, so they share a team.
 function teamId(cwd) {
-  const r = spawnSync('git', ['-C', cwd, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true });
+  const r = spawnSync('git', ['-C', cwd, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
   const roots = r.status === 0 ? r.stdout.trim().split(/\r?\n/).filter(Boolean).sort() : [];
   if (roots.length) return roots[0].slice(0, 7);
   return `dir-${crypto.createHash('sha1').update(path.resolve(cwd).toLowerCase()).digest('hex').slice(0, 7)}`;
