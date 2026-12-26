@@ -850,4 +850,60 @@ test('removing one tree leaves the records of another whose folder is missing', 
   assert.ok(git(r, 'worktree', 'list').includes(away));
 });
 
+// An injected process table: { pid: { uids, cwd, fds, kernel } }; an error code as cwd or fds makes it unreadable.
+function procs(me, table) {
+  const read = (v) => { if (typeof v === 'string' && /^E[A-Z]+$/.test(v)) fail(v)(); return v; };
+  return {
+    me,
+    pids: () => Object.keys(table),
+    cwd: (pid) => read(table[pid].cwd),
+    fds: (pid) => read(table[pid].fds || []),
+    uids: (pid) => read(table[pid].uids),
+    kernel: (pid) => Boolean(table[pid].kernel),
+  };
+}
+
+test('unreadable processes: another user\'s is skipped unless we are root; our own always counts', () => {
+  const use = (me, table) => cleanup.treeInUse('/w/t', procs(me, { 1: { uids: [0], cwd: me ? 'EACCES' : '/' }, [process.pid]: { uids: [me], cwd: '/' }, ...table }));
+  for (const code of ['EACCES', 'EPERM']) {
+    assert.strictEqual(use(1000, { 7: { uids: [1001], cwd: code } }), 'no', 'other uid, cwd');
+    assert.strictEqual(use(1000, { 7: { uids: [1001], cwd: '/', fds: code } }), 'no', 'other uid, fd');
+    assert.strictEqual(use(1000, { 7: { uids: [1000], cwd: code } }), 'unknown', 'own uid, cwd');
+    assert.strictEqual(use(1000, { 7: { uids: [1000], cwd: '/', fds: code } }), 'unknown', 'own uid, fd');
+    assert.strictEqual(use(1000, { 7: { uids: [1000, 0], cwd: code } }), 'unknown', 'ours, running setuid');
+    assert.strictEqual(use(0, { 7: { uids: [1001], cwd: code } }), 'unknown', 'as root');
+    assert.strictEqual(use(0, { 7: { uids: [0], cwd: code, kernel: true } }), 'no', 'kernel thread');
+  }
+  assert.strictEqual(use(1000, { 7: { uids: [1001], cwd: 'EIO' } }), 'unknown', 'another error');
+  assert.strictEqual(use(1000, { 7: { uids: 'EACCES', cwd: 'EACCES' } }), 'unknown', 'owner unknown');
+  assert.strictEqual(use(1000, { 7: { uids: 'ENOENT', cwd: 'EACCES' } }), 'no', 'ended meanwhile');
+  assert.strictEqual(use(1000, { 7: { uids: [1001], cwd: '/w/t/sub' } }), 'yes', 'readable and inside');
+  assert.strictEqual(use(1000, { 7: { uids: [1001], cwd: 'EACCES' }, 8: { uids: [1000], cwd: '/', fds: ['/w/t/a'] } }), 'yes');
+  assert.strictEqual(cleanup.treeInUse('/w/t', procs(1000, {})), 'unknown', 'an empty table proves nothing');
+});
+
+test('an unprivileged user can remove a finished tree, by hand and in the sweep (root on Linux)', (ctx) => {
+  if (process.platform !== 'linux' || process.getuid() !== 0) return ctx.skip('needs root on Linux');
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-nobody-'));
+  try {
+    // An unused uid, so it owns no other process.
+    const as = (...cmd) => spawnSync('setpriv', ['--reuid=64123', '--regid=64123', '--clear-groups', ...cmd], { encoding: 'utf8', cwd: box, env: { ...ENV, HOME: box, DAMI_HUB_DIR: path.join(box, 'hub') } });
+    for (const d of ['mcp', 'bin']) fs.cpSync(path.join(__dirname, '..', d), path.join(box, 'code', d), { recursive: true });
+    fs.chmodSync(box, 0o755);
+    fs.chownSync(box, 64123, 64123);
+    const code = path.join(box, 'code', 'mcp', 'cleanup.js');
+    if (as(process.execPath, '-e', 'require(process.argv[1])', code).status !== 0) return ctx.skip('setpriv or node does not work as another user here');
+    const made = as('sh', '-ec', `git init -q -b main r; cd r; echo a > a.txt; git add .; git commit -qm init
+      for h in hand sweep; do mkdir -p ../hub/$h/worktrees; echo '{"runs":{"r1":{"status":"done","started":1,"ended":2}}}' > ../hub/$h/state.json; git worktree add -q -b $h ../hub/$h/worktrees/r1; done
+      find ../hub .git -exec touch -h -d '3 days ago' {} +`);
+    assert.strictEqual(made.status, 0, made.stderr);
+    assert.notStrictEqual(as('readlink', '/proc/1/cwd').status, 0, 'pid 1 must be unreadable for this test to mean anything');
+    const swept = as(process.execPath, '-e', 'console.log(JSON.stringify(require(process.argv[1]).sweepNow(process.argv[2])))', code, path.join(box, 'hub', 'sweep'));
+    assert.match(swept.stdout, /"removed":1/, swept.stderr);
+    const hand = as(process.execPath, '-e', 'console.log(JSON.stringify(require(process.argv[1]).clean({ apply: true }).rows))', code);
+    assert.match(hand.stdout, /"removed":true/, hand.stderr);
+    for (const h of ['hand', 'sweep']) assert.ok(!fs.existsSync(path.join(box, 'hub', h, 'worktrees', 'r1')), h);
+  } finally { fs.rmSync(box, { recursive: true, force: true }); }
+});
+
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

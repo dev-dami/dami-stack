@@ -93,21 +93,38 @@ function notUserProcess(pid) {
   } catch { return false; }
 }
 
-// Whether a process has its cwd or an open file in the tree: 'yes', 'no', 'unknown' when a
-// process can't be read, 'no-proc' where there is no /proc at all.
-function treeInUse(tree) {
-  const gone = (err) => err.code === 'ENOENT' || err.code === 'ESRCH'; // The process or file just closed.
+// The live process table; tests pass their own.
+const PROCS = {
+  me: process.geteuid ? process.geteuid() : null,
+  pids: () => fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)),
+  cwd: (pid) => fs.readlinkSync(`/proc/${pid}/cwd`),
+  fds: (pid) => fs.readdirSync(`/proc/${pid}/fd`).map((fd) => {
+    try { return fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch (err) { if (err.code === 'ENOENT') return ''; throw err; } // Just closed.
+  }),
+  // From status, not the folder's owner: the kernel shows some of our own processes as root's.
+  uids: (pid) => /^Uid:\s+(.*)$/m.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8'))[1].split(/\s+/).map(Number),
+  kernel: notUserProcess,
+};
+
+// Whether a process has its cwd or an open file in the tree: 'yes', 'no', 'unknown' when one that
+// counts can't be read, 'no-proc' where there is no /proc at all. Without root, other users'
+// processes are normally unreadable, so those are skipped; our own, and all of them as root, count.
+function treeInUse(tree, procs = PROCS) {
+  const gone = (err) => err.code === 'ENOENT' || err.code === 'ESRCH'; // The process just ended.
+  const skip = (pid, err) => {
+    if (gone(err) || procs.kernel(pid)) return true;
+    if (procs.me === 0 || (err.code !== 'EACCES' && err.code !== 'EPERM')) return false;
+    try { return !procs.uids(pid).includes(procs.me); } catch (e) { return gone(e); }
+  };
   let pids;
-  try { pids = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)); } catch (err) { return err.code === 'ENOENT' ? 'no-proc' : 'unknown'; }
-  let unknown = !pids.includes('1'); // hidepid hides other users' processes
+  try { pids = procs.pids(); } catch (err) { return err.code === 'ENOENT' ? 'no-proc' : 'unknown'; }
+  // A table without the process we know is there can't be trusted.
+  let unknown = !pids.includes(procs.me === 0 ? '1' : String(process.pid));
   for (const pid of pids) {
     try {
-      if (within(fs.readlinkSync(`/proc/${pid}/cwd`), tree)) return 'yes';
-      for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
-        try { if (within(fs.readlinkSync(`/proc/${pid}/fd/${fd}`), tree)) return 'yes'; } catch (err) { if (!gone(err)) throw err; }
-      }
+      if (within(procs.cwd(pid), tree) || procs.fds(pid).some((p) => within(p, tree))) return 'yes';
     } catch (err) {
-      if (!gone(err) && !notUserProcess(pid)) unknown = true;
+      if (!skip(pid, err)) unknown = true;
     }
   }
   return unknown ? 'unknown' : 'no';
@@ -518,4 +535,4 @@ function sweepNow(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = pro
 
 if (require.main === module && process.argv[2] === '--sweep' && process.argv[3]) sweepNow(process.argv[3]);
 
-module.exports = { REBUILDABLE, clean, deleteRebuildable, discover, inspect, measure, mountIn, mountPoints, notUserProcess, remove, sweep, sweepNow };
+module.exports = { REBUILDABLE, clean, deleteRebuildable, discover, inspect, measure, mountIn, mountPoints, notUserProcess, remove, sweep, sweepNow, treeInUse };
