@@ -1,6 +1,7 @@
 // The Bash safe-ops guard runs as a real hook: JSON on stdin, exit 2 to refuse.
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -211,4 +212,63 @@ test('a loop on a bracketed pattern that cannot match itself passes', () => {
 test('kill -0 and kill -l are probes; a real kill beside them is judged as before', () => {
   each(0, ['kill -0 123 && npm test', 'kill -0 $PID 2>/dev/null; tail -n 5 log', 'kill -l | head', 'kill 1; kill -0 1', 'kill -0 1 && kill 1; echo ok']);
   each(2, ['kill -0 1 && kill 1; npm test', 'kill 1; kill -0 1 && npm test', 'kill -9 1; npm test', 'kill -s 0 1; npm test', 'kill -01 1; npm test']);
+});
+
+// The session's own temp folder, as session-context.js makes it, under a fake temp root.
+const posix = { skip: !process.getuid };
+const SID = '0b1c2d3e-aaaa-4bbb-8ccc-1234567890ab';
+function withSession(fn, prepare = (dir) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 })) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dami-guard-')));
+  const dir = path.join(root, `dami-${process.getuid()}`, SID);
+  prepare(dir, root);
+  const env = { ...process.env, DAMI_SAFE_OPS: '', TMP: root };
+  delete env.TMPDIR;
+  const go = (command, call = {}, extra = {}) => spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({ tool_name: 'Bash', session_id: SID, tool_input: { command }, cwd: path.join(__dirname, '..'), ...call }), encoding: 'utf8', env: { ...env, ...extra },
+  });
+  try { fn(go, dir); } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+test('with TMPDIR unset, writes to $TMPDIR pass when the session folder is ours', posix, () => withSession((go) => {
+  for (const command of [
+    'mkdir -p $TMPDIR/x', 'mkdir -p "${TMPDIR}/x" && touch "$TMPDIR/x/y"', 'cp a.txt $TMPDIR/', 'cp -t "$TMPDIR" a.txt', 'mv ./a "$TMPDIR/a"',
+    'npm test 2>&1 | tee $TMPDIR/log', 'npm test > "$TMPDIR/log" 2>&1', 'node a.mjs & echo $! > "$TMPDIR/pids"', "sh -c 'echo hi > $TMPDIR/x'",
+    "cat > $TMPDIR/n.md <<'EOF'\nsudo env unset TMPDIR=\nEOF", 'cp .env.example $TMPDIR/x',
+  ]) assert.strictEqual(go(command).status, 0, `${command}: ${go(command).stderr}`);
+}));
+
+test('rm, rmdir and mv sources on $TMPDIR stay refused while TMPDIR is unset', posix, () => withSession((go, dir) => {
+  for (const command of ['rm -rf $TMPDIR/x', 'rm -rf "$TMPDIR/x"', 'rm -f $TMPDIR/x', 'rm -rf $TMPDIR', 'rm -rf $TMPDIR/*', 'rmdir $TMPDIR/x', 'mkdir $TMPDIR/x; rm -rf $TMPDIR/x', 'mv $TMPDIR/x ./x', "sh -c 'rm -r $TMPDIR/x'"]) {
+    assert.strictEqual(go(command).status, 2, command);
+  }
+  assert.ok(go('rm -rf "$TMPDIR/x"').stderr.includes(dir), 'the refusal names the folder to write out');
+  assert.strictEqual(go(`rm -rf ${dir}/x`).status, 0);
+  assert.strictEqual(go('rm -rf $TMPDIR/x', {}, { TMPDIR: dir }).status, 0);
+}));
+
+test('$TMPDIR stays refused when the call may change it or runs as someone else', posix, () => withSession((go) => {
+  for (const command of [
+    'TMPDIR= ; mkdir $TMPDIR/x', 'TMPDIR=""; mkdir $TMPDIR/x', 'export TMPDIR=; mkdir $TMPDIR/x', 'unset TMPDIR; mkdir $TMPDIR/x', 'unset -v "TMP"DIR; mkdir $TMPDIR/x',
+    'unset ${!TMP*}; mkdir $TMPDIR/x', 'printf -v TMPDIR %s ""; mkdir $TMPDIR/x', 'declare -n r=TMPDIR; r=; mkdir $TMPDIR/x', '. ./e.sh; mkdir $TMPDIR/x', 'source e.sh && mkdir $TMPDIR/x',
+    'eval "$X"; mkdir $TMPDIR/x', "env -i sh -c 'mkdir $TMPDIR/x'", '/usr/bin/env mkdir $TMPDIR/x', "exec -c sh -c 'mkdir $TMPDIR/x'",
+    'sudo mkdir $TMPDIR/x', 's"u"do mkdir $TMPDIR/x', 'doas touch $TMPDIR/x', 'echo hi | sudo tee $TMPDIR/x', 'su -c id > $TMPDIR/x', 'ssh h ls > $TMPDIR/x',
+    'mkdir $TMPDIR/../../../../../../etc/x',
+  ]) assert.strictEqual(go(command).status, 2, command);
+  for (const command of ['TMPDIR= ; mkdir $TMPDIR/x', 'unset TMPDIR; mkdir $TMPDIR/x']) assert.strictEqual(run(command).status, 2, `TMPDIR set: ${command}`);
+  assert.strictEqual(go('export TMPDIR=$(mktemp -d); mkdir $TMPDIR/x').status, 0);
+}));
+
+test('$TMPDIR stays refused when the session folder is missing, a symlink, open or not ours', posix, () => {
+  const refused = (prepare, name) => withSession((go) => assert.strictEqual(go('mkdir $TMPDIR/x').status, 2, name), prepare);
+  const make = (dir) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  refused(() => {}, 'missing');
+  refused((dir, root) => { make(path.join(root, 'o')); make(path.dirname(dir)); fs.symlinkSync(path.join(root, 'o'), dir); }, 'symlink');
+  refused((dir, root) => { make(path.join(root, 'o', SID)); fs.symlinkSync(path.join(root, 'o'), path.dirname(dir)); }, 'parent symlink');
+  refused((dir) => { make(dir); fs.chmodSync(dir, 0o740); }, 'group-readable');
+  refused((dir) => { make(dir); fs.chmodSync(path.dirname(dir), 0o770); }, 'parent open');
+  refused((dir) => { make(path.dirname(dir)); fs.writeFileSync(dir, '', { mode: 0o700 }); }, 'a file');
+  if (process.getuid() === 0) refused((dir) => { make(dir); fs.chownSync(dir, 12345, 12345); }, 'not ours');
+  withSession((go) => {
+    for (const id of [undefined, '..', `../dami-${process.getuid()}/${SID}`]) assert.strictEqual(go('mkdir $TMPDIR/x', { session_id: id }).status, 2, String(id));
+  });
 });

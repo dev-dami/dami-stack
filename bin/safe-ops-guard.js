@@ -9,6 +9,7 @@
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const sessionTmp = require('./session-tmp');
 const { blankData, dropHeredocs, pieces, split, substitutions } = require('./wait-guard');
 
 const SEE = ' See safe-ops.md in the skill house-rules.';
@@ -16,7 +17,8 @@ const MATCH_SELF = `pkill -f, pgrep -f and killall match your own shell. pgrep -
 const LOOP_SELF = `pgrep -f in a loop matches the loop's own shell, so the wait never ends. Wait on a PID (\`while kill -0 <pid> 2>/dev/null; do sleep 5; done\`), or write the pattern as \`[x]yz\`, which does not match itself.${SEE}`;
 const ROOT_CHECK = `Never get around the root or permission check. Run as a non-root user, or in a container: \`podman run --rm -v "$PWD":/w -w /w <image> <cmd>\`.${SEE}`;
 const KILL_ALONE = `Kill in its own call; only echo, printf, sleep, wait, true, : or another kill may follow it.${SEE}`;
-const HOST_PATH = (p, word) => `${word === p ? p : `${word} (${p})`} is a host-global path. Write only inside your tree, $TMPDIR (\`mktemp -d\`) or the scratchpad.${/\$\{?TMPDIR\b/.test(word) && !process.env.TMPDIR ? ' $TMPDIR is unset here, so it expands to nothing: set it first (`export TMPDIR=$(mktemp -d)`).' : ''}${SEE}`;
+const UNSET_TMP = (own) => (own ? ` $TMPDIR is not certain in this call: write the folder out, ${own}.` : ' $TMPDIR is unset here, so it expands to nothing: set it first (`export TMPDIR=$(mktemp -d)`).');
+const HOST_PATH = (p, word, own) => `${word === p ? p : `${word} (${p})`} is a host-global path. Write only inside your tree, $TMPDIR (\`mktemp -d\`) or the scratchpad.${/\$\{?TMPDIR\b/.test(word) && !process.env.TMPDIR ? UNSET_TMP(own) : ''}${SEE}`;
 const LOOSE_RM = (w) => `rm -r on unquoted ${w} can expand anywhere. Quote it and resolve it first, or name the exact path.${SEE}`;
 
 const WRITERS = new Set(['rm', 'rmdir', 'mkdir', 'tee', 'cp', 'mv', 'touch']);
@@ -106,17 +108,32 @@ function head(list) {
 // True when the call itself sets the variable, so its value is unknown here.
 const setHere = (name, command) => new RegExp(`(?:^|[\\s;&|(])${name}=|\\bfor\\s+${name}\\s+in\\b|\\bread\\s+(?:-\\w+\\s+)*${name}\\b`).test(command);
 
+// True when the call unsets TMPDIR or sets it to nothing, so $TMPDIR/x is /x whatever it was before.
+const emptiesTmp = (command) => /(?:^|[\s;&|(])TMPDIR=(?:""|'')?(?=[\s;&|)]|$)|\bunset\s+(?:-v\s+)?TMPDIR\b/.test(command);
+
+// Commands after which $TMPDIR may differ from the session's export, or that run as someone else.
+const MOVES_TMP = /(?<![\w.-])(?:env|sudo|doas|su|ssh|unset|source|eval|exec)(?![\w.-])|(?:^|[;&|({\n]|\b(?:do|then|else)\s)\s*\.\s/;
+
+// The session's folder when $TMPDIR surely names it in this call, else ''. Any mention of
+// TMPDIR beyond reading $TMPDIR or ${TMPDIR} is unclear, so it doesn't count.
+function trustedTmp(command, own) {
+  const text = dropHeredocs(command).replace(/['"\\]/g, '');
+  return MOVES_TMP.test(text) || /TMPDIR/.test(text.replace(/\$TMPDIR\b|\$\{TMPDIR\}/g, '')) ? '' : own;
+}
+
 // The fields a word expands to, as the shell would: ~ and variables expand, an unset
 // variable expands to nothing, and unquoted expansions split at whitespace. Returns null
-// when a variable is set by the call itself, so its value is unknown.
-function fields(w, cwd, command) {
+// when a variable is set by the call itself, so its value is unknown. tmp stands in for an
+// unset TMPDIR; callers that delete never pass it.
+function fields(w, cwd, command, tmp = '') {
   let unknown = false;
   const value = (text) => text.replace(VAR, (_, a, b) => {
     const name = a || b;
     if (name === 'PWD') return cwd;
     if (name === 'HOME') return process.env.HOME || os.homedir();
+    if (name === 'TMPDIR' && emptiesTmp(command)) return '';
     if (setHere(name, command)) { unknown = true; return ''; }
-    return process.env[name] || '';
+    return process.env[name] || (name === 'TMPDIR' ? tmp : '');
   });
   const out = [''];
   w.parts.forEach((part, k) => {
@@ -272,8 +289,9 @@ function judgePgrep(command, code, top) {
 }
 
 // Returns a reason to refuse, or '' to allow. Shell run through sh -c, eval or a command
-// substitution is judged the same way, a few levels deep.
-function judge(raw, cwd, depth, top = raw) {
+// substitution is judged the same way, a few levels deep. tmp is { own, trusted }: the session's
+// temp folder, and the same when $TMPDIR surely names it here.
+function judge(raw, cwd, depth, tmp, top = raw) {
   if (depth > 4) return '';
   const command = dropHeredocs(raw);
   const code = blankData(command);
@@ -301,30 +319,34 @@ function judge(raw, cwd, depth, top = raw) {
     const args = list.slice(head(list) + 1).filter((w) => !w.redirect);
     const operands = args.filter((w) => w.quoted || !w.text.startsWith('-'));
     const targets = list.filter((w) => w.redirect);
-    if (WRITERS.has(name)) targets.push(...(['cp', 'mv'].includes(name) ? moved(name, args) : operands));
+    const written = ['cp', 'mv'].includes(name) ? moved(name, args) : operands;
+    const [dest] = written;
+    if (WRITERS.has(name)) targets.push(...written);
     if (name === 'rm' && args.some((w) => !w.quoted && (/^-\w*[rR]/.test(w.text) || w.text === '--recursive'))) {
       const loose = looseRm(operands, command, cwd);
       if (loose) return LOOSE_RM(loose.text);
     }
+    // mv deletes its sources, so only its destination may use the session's folder.
+    const deletes = (w) => !w.redirect && (name === 'rm' || name === 'rmdir' || (name === 'mv' && w !== dest));
     for (const w of targets) {
-      const bad = (fields(w, cwd, command) || []).find((p) => hostGlobal(p, cwd));
-      if (bad) return HOST_PATH(bad, w.text);
+      const bad = (fields(w, cwd, command, deletes(w) ? '' : tmp.trusted) || []).find((p) => hostGlobal(p, cwd));
+      if (bad) return HOST_PATH(bad, w.text, tmp.own);
     }
     if (SHELLS.test(name)) {
       const c = args.findIndex((w) => !w.quoted && /^-\w*c\w*$/.test(w.text));
       const script = c >= 0 && args.slice(c + 1).find((w) => w.quoted || !w.text.startsWith('-'));
-      const reason = script ? judge(script.text, cwd, depth + 1, top) : '';
+      const reason = script ? judge(script.text, cwd, depth + 1, tmp, top) : '';
       if (reason) return reason;
     }
     if (name === 'eval') {
       const script = args.map((w) => w.text).join(' ');
       // The outer call blanks quoted text, so it can't see where an eval's output goes.
-      const reason = PGREP_F.test(script) ? MATCH_SELF : judge(script, cwd, depth + 1, top);
+      const reason = PGREP_F.test(script) ? MATCH_SELF : judge(script, cwd, depth + 1, tmp, top);
       if (reason) return reason;
     }
   }
   for (const sub of substitutions(code)) {
-    const reason = judge(inner(sub), cwd, depth + 1, top);
+    const reason = judge(inner(sub), cwd, depth + 1, tmp, top);
     if (reason) return reason;
   }
   return '';
@@ -334,7 +356,9 @@ function verdict(call) {
   if (process.env.DAMI_SAFE_OPS === '0') return '';
   if (!call || (call.tool_name && call.tool_name !== 'Bash')) return '';
   const input = call.tool_input || call;
-  return judge(String(input.command || ''), call.cwd || process.cwd(), 0);
+  const command = String(input.command || '');
+  const own = process.env.TMPDIR ? '' : sessionTmp.find(call.session_id);
+  return judge(command, call.cwd || process.cwd(), 0, { own, trusted: own && trustedTmp(command, own) });
 }
 
 if (require.main === module) {
