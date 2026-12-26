@@ -37,6 +37,16 @@ function tree(r, name = `t${n += 1}`, { old = true } = {}) {
 function backdate(r, p) {
   const gd = git(p, 'rev-parse', '--path-format=absolute', '--git-dir');
   const t = new Date(Date.now() - 72 * 3600000);
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (e.name === '.git') continue;
+      const f = path.join(d, e.name);
+      if (e.isSymbolicLink()) { fs.lutimesSync(f, t, t); continue; }
+      if (e.isDirectory()) walk(f);
+      fs.utimesSync(f, t, t);
+    }
+  };
+  walk(p);
   for (const f of [p, path.join(p, '.git'), path.join(gd, 'HEAD'), path.join(gd, 'index'), path.join(gd, 'logs', 'HEAD')]) {
     try { fs.utimesSync(f, t, t); } catch { /* absent */ }
   }
@@ -327,20 +337,29 @@ test('the sweep removes this hub\'s finished trees, never .claude/worktrees, and
   fs.mkdirSync(path.dirname(c), { recursive: true });
   git(r, 'worktree', 'add', '-q', '-b', 'claude-old2', c);
   backdate(r, c);
-  const first = cleanup.sweep(hub);
+  const first = cleanup.sweepNow(hub);
   assert.strictEqual(first.removed, 1);
   assert.ok(!fs.existsSync(a));
   assert.ok(fs.existsSync(b));
   assert.ok(fs.existsSync(c), 'sweep touched .claude/worktrees');
-  assert.strictEqual(cleanup.sweep(hub).ran, false, 'second sweep within the hour');
+  const calls = [];
+  const stub = (...a) => { calls.push(a); return { on() {}, unref() {} }; };
+  assert.strictEqual(cleanup.sweep(hub, { spawnFn: stub }).ran, true);
+  assert.strictEqual(cleanup.sweep(hub, { spawnFn: stub }).ran, false, 'second sweep within the hour');
+  assert.strictEqual(calls.length, 1);
+  assert.deepStrictEqual(calls[0][1].slice(1), ['--sweep', hub]);
+  assert.strictEqual(calls[0][2].detached, true);
 });
 
 test('DAMI_KEEP_TREES=1 turns the sweep off', () => {
   const r = repo();
   const hub = hubWith({ r1: 'done' });
   const a = hubTree(r, hub, 'r1');
-  const out = cleanup.sweep(hub, { env: { DAMI_KEEP_TREES: '1' } });
+  const calls = [];
+  const out = cleanup.sweep(hub, { env: { DAMI_KEEP_TREES: '1' }, spawnFn: (...a) => { calls.push(a); } });
   assert.strictEqual(out.ran, false);
+  assert.strictEqual(calls.length, 0);
+  assert.strictEqual(cleanup.sweepNow(hub, { env: { DAMI_KEEP_TREES: '1' } }).ran, false);
   assert.ok(fs.existsSync(a));
 });
 
@@ -348,9 +367,10 @@ test('the sweep stops at its time budget and never throws', () => {
   const r = repo();
   const hub = hubWith({ r1: 'done' });
   const a = hubTree(r, hub, 'r1');
-  assert.strictEqual(cleanup.sweep(hub, { budgetMs: -1 }).removed, 0);
+  assert.strictEqual(cleanup.sweepNow(hub, { budgetMs: -1 }).removed, 0);
   assert.ok(fs.existsSync(a));
-  assert.doesNotThrow(() => cleanup.sweep(path.join(tmp, 'no-such-hub')));
+  assert.doesNotThrow(() => cleanup.sweepNow(path.join(tmp, 'no-such-hub')));
+  assert.doesNotThrow(() => cleanup.sweep(path.join(tmp, 'no-such-hub'), { spawnFn: () => { throw new Error('no spawn'); } }));
 });
 
 test('a sweep that throws does not fail the ask', () => {
@@ -454,9 +474,95 @@ test('slim: the automatic sweep never slims', () => {
   fs.writeFileSync(path.join(t, 'a.txt'), 'edited');
   backdate(r, t);
   assert.ok(ok(t).slim);
-  cleanup.sweep(hub);
+  cleanup.sweepNow(hub);
   assert.ok(fs.existsSync(path.join(t, 'node_modules')));
   assert.ok(fs.existsSync(t));
+});
+
+test('size: du gives the whole number, the walk says partial, and slim folders are not counted twice', () => {
+  const r = repo();
+  const t = tree(r);
+  fs.mkdirSync(path.join(t, 'node_modules'));
+  for (let i = 0; i < 30; i += 1) fs.writeFileSync(path.join(t, 'node_modules', `f${i}`), 'x'.repeat(20000));
+  const whole = cleanup.measure(t);
+  const slim = cleanup.measure(t, ['node_modules']);
+  assert.strictEqual(whole.partial, false);
+  assert.ok(slim.slimBytes >= 30 * 20000);
+  assert.strictEqual(slim.bytes, whole.bytes, 'the slim split must add up to the whole');
+  const walked = cleanup.measure(t, ['node_modules'], { walk: true });
+  assert.strictEqual(walked.partial, false);
+  assert.ok(walked.slimBytes >= 30 * 20000);
+  assert.ok(Math.abs(walked.bytes - slim.bytes) < 64 * 1024, `walk ${walked.bytes} vs du ${slim.bytes}`);
+  const cut = cleanup.measure(t, [], { walk: true, walkMs: -1 });
+  assert.strictEqual(cut.partial, true);
+  assert.strictEqual(ok(t).partial === undefined || ok(t).partial === false, true);
+  const info = cleanup.inspect(t, { hours: 0 });
+  assert.strictEqual(info.partial, false);
+  assert.ok(info.bytes >= 30 * 20000);
+});
+
+test('activity: a nested file edited just now keeps an otherwise idle dirty tree', () => {
+  const r = repo();
+  const t = dirty(r, 'nest');
+  fs.mkdirSync(path.join(t, 'deep'));
+  fs.writeFileSync(path.join(t, 'deep', 'wip.txt'), 'w');
+  const old = new Date(Date.now() - 72 * 3600000);
+  fs.utimesSync(path.join(t, 'deep'), old, old);
+  backdate(r, t);
+  assert.ok(ok(t).slim, 'with the whole tree old it can be slimmed');
+  fs.utimesSync(path.join(t, 'deep', 'wip.txt'), new Date(), new Date());
+  const a = ok(t);
+  assert.ok(!a.slim && !a.remove);
+  assert.match(a.reason, /active/);
+  // a modified tracked file and an ignored data file count too
+  const t2 = dirty(r, 'edit');
+  fs.utimesSync(path.join(t2, 'a.txt'), new Date(), new Date());
+  assert.match(ok(t2).reason, /active/);
+  const t3 = dirty(r, 'envf');
+  fs.utimesSync(path.join(t3, '.env'), new Date(), new Date());
+  assert.match(ok(t3).reason, /active/);
+});
+
+test('activity: more than 2000 changed paths count as active', () => {
+  const r = repo();
+  const t = tree(r, 'many');
+  fs.mkdirSync(path.join(t, 'm'));
+  for (let i = 0; i < 2100; i += 1) fs.writeFileSync(path.join(t, 'm', `f${i}`), '');
+  backdate(r, t);
+  const old = new Date(Date.now() - 72 * 3600000);
+  for (const f of fs.readdirSync(path.join(t, 'm'))) fs.utimesSync(path.join(t, 'm', f), old, old);
+  fs.utimesSync(path.join(t, 'm'), old, old);
+  assert.match(ok(t).reason, /more than 2000/);
+});
+
+test('the sweep: the ask only spawns; a detached child removes later', async () => {
+  const r = repo();
+  const hub = hubWith({ r1: 'done' });
+  const a = hubTree(r, hub, 'r1');
+  const t0 = Date.now();
+  const out = cleanup.sweep(hub);
+  assert.strictEqual(out.ran, true);
+  assert.ok(Date.now() - t0 < 1000, 'sweep blocked');
+  const end = Date.now() + 30000;
+  while (fs.existsSync(a) && Date.now() < end) await new Promise((res) => setTimeout(res, 200));
+  assert.ok(!fs.existsSync(a), 'child did not remove the tree');
+});
+
+test('the sweep keeps a tree being created now, even before the hub state knows it', () => {
+  const r = repo();
+  const hub = hubWith({});
+  const p = path.join(hub, 'worktrees', 'newborn');
+  git(r, 'worktree', 'add', '-q', '-b', 'dami/newborn', p); // fresh, not backdated, no run in state
+  const state = path.join(hub, 'state.json');
+  const before = fs.readFileSync(state, 'utf8');
+  assert.strictEqual(cleanup.sweepNow(hub).removed, 0);
+  assert.ok(fs.existsSync(p), 'fresh tree was removed');
+  const half = path.join(hub, 'worktrees', 'half'); // folder exists, git has not registered it yet
+  fs.mkdirSync(half);
+  assert.strictEqual(cleanup.sweepNow(hub).removed, 0);
+  assert.ok(fs.existsSync(half));
+  assert.strictEqual(fs.readFileSync(state, 'utf8'), before, 'the sweep wrote hub state');
+  assert.ok(!fs.existsSync(path.join(hub, 'state.json.lock')));
 });
 
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

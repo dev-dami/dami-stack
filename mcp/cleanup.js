@@ -1,7 +1,7 @@
 // Removes finished worktrees without ever losing work. inspect() says whether one tree may go
 // and why not; any doubt or error means keep. Removal never forces, and the branch stays
 // unless its commits already sit in another branch or remote ref.
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -12,7 +12,7 @@ const FINAL = ['done', 'failed', 'timed-out', 'stopped'];
 const REBUILDABLE = ['node_modules', 'target', 'dist', 'build', '.next', '.zig-cache', 'zig-out', '.turbo', '.cache', 'coverage', '__pycache__', '.venv'];
 const IN_PROGRESS = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'BISECT_LOG'];
 const SWEEP_EVERY_MS = 3600000;
-const SWEEP_BUDGET_MS = 4000;
+const SWEEP_BUDGET_MS = 600000;
 
 const keep = (reason, bytes = 0) => ({ remove: false, reason, bytes });
 
@@ -23,20 +23,51 @@ function git(cwd, args, timeout = 15000) {
 
 const real = (p) => fs.realpathSync(p);
 
-// Bytes on disk, links not followed. Stops at the deadline and returns what it has.
-function sizeOf(root, deadline = Date.now() + 10000) {
-  let total = 0;
-  const stack = [root];
-  while (stack.length && Date.now() < deadline) {
-    const p = stack.pop();
-    let st;
-    try { st = fs.lstatSync(p); } catch { continue; }
-    total += st.blocks ? st.blocks * 512 : st.size;
-    if (st.isDirectory()) {
-      try { for (const name of fs.readdirSync(p)) stack.push(path.join(p, name)); } catch { /* unreadable */ }
+const DU_TIMEOUT_MS = 60000;
+const WALK_MS = 10000;
+
+// Bytes on disk, links not followed, one walk. `dirs` (relative folders in the tree) are
+// counted first and reported apart; the rest of the tree is counted without them. With du
+// (60 s limit) the number is whole; the walk stops at its deadline and says partial.
+// Returns { bytes, slimBytes, partial }.
+function measure(tree, dirs = [], { walk = process.env.DAMI_SIZE_WALK === '1', walkMs = WALK_MS } = {}) {
+  if (!walk) {
+    const paths = [...dirs.map((d) => path.join(tree, d)), tree];
+    const r = spawnSync('du', ['-skx', '--', ...paths], { encoding: 'utf8', windowsHide: true, timeout: DU_TIMEOUT_MS, maxBuffer: 1024 * 1024 });
+    if (!r.error && r.signal === null) {
+      const kb = new Map();
+      for (const line of (r.stdout || '').split('\n')) {
+        const m = /^(\d+)\t(.*)$/.exec(line);
+        if (m) kb.set(m[2], Number(m[1]));
+      }
+      if (kb.has(tree)) {
+        const slimBytes = dirs.reduce((n, d) => n + (kb.get(path.join(tree, d)) || 0) * 1024, 0);
+        return { bytes: slimBytes + kb.get(tree) * 1024, slimBytes, partial: false };
+      }
     }
   }
-  return total;
+  const deadline = Date.now() + walkMs;
+  const skip = new Set();
+  let partial = false;
+  const walkOne = (root, skipSet) => {
+    let total = 0;
+    const stack = [root];
+    while (stack.length) {
+      if (Date.now() >= deadline) { partial = true; break; }
+      const p = stack.pop();
+      if (skipSet && skipSet.has(p)) continue;
+      let st;
+      try { st = fs.lstatSync(p); } catch { continue; }
+      total += st.blocks ? st.blocks * 512 : st.size;
+      if (st.isDirectory()) {
+        try { for (const name of fs.readdirSync(p)) stack.push(path.join(p, name)); } catch { /* unreadable */ }
+      }
+    }
+    return total;
+  };
+  let slimBytes = 0;
+  for (const d of dirs) { const p = path.join(tree, d); skip.add(p); slimBytes += walkOne(p, null); }
+  return { bytes: slimBytes + walkOne(tree, skip), slimBytes, partial };
 }
 
 // True/false on Linux; null where /proc can't be read, so the caller keeps the tree.
@@ -57,6 +88,31 @@ function cwdInside(tree) {
 function pidAlive(pid) {
   if (!pid) return false;
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+
+const MAX_CHANGED = 2000;
+
+// Newest mtime of the paths git reported (a folder: itself and its direct children).
+// null when there are too many to look at, which the caller treats as active.
+function changedTime(tree, rels) {
+  let newest = 0;
+  let count = 0;
+  const look = (p) => {
+    count += 1;
+    try { newest = Math.max(newest, fs.lstatSync(p).mtimeMs); return true; } catch { return false; }
+  };
+  for (const rel of rels) {
+    if (count > MAX_CHANGED) return null;
+    const p = path.join(tree, rel);
+    if (!look(p) || !rel.endsWith('/')) continue;
+    let names = [];
+    try { names = fs.readdirSync(p); } catch { /* unreadable */ }
+    for (const name of names) {
+      if (count > MAX_CHANGED) return null;
+      look(path.join(p, name));
+    }
+  }
+  return count > MAX_CHANGED ? null : newest;
 }
 
 function lastActivity(gitDir, tree, run) {
@@ -84,8 +140,7 @@ function inspectTree(treePath, opts) {
   const hours = opts.hours === undefined ? 24 : opts.hours;
   let tree;
   try { tree = real(treePath); } catch { return keep('not a folder'); }
-  const bytes = opts.size === false ? 0 : sizeOf(tree);
-  const k = (reason) => keep(reason, bytes);
+  const k = (reason) => { const m = opts.size === false ? { bytes: 0, partial: false } : measure(tree); return { ...keep(reason, m.bytes), partial: m.partial }; };
 
   const top = git(tree, ['rev-parse', '--show-toplevel']);
   if (!top.ok || real(top.out.trim()) !== tree) return k('not a git worktree root');
@@ -124,14 +179,18 @@ function inspectTree(treePath, opts) {
   const st = git(tree, ['status', '--porcelain=v1', '-z', '--ignored=matching', '--untracked-files=normal']);
   if (!st.ok) return k('git status failed');
   const rebuild = [];
+  const changed = []; // uncommitted and unmatched ignored paths, for the activity check
   let soft = null; // Why the tree itself must stay; its rebuildable folders may still go (slim).
-  for (const line of st.out.split('\0').filter(Boolean)) {
+  const lines = st.out.split('\0').filter(Boolean);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     const rel = line.slice(3);
-    if (!line.startsWith('!! ')) { soft = soft || 'uncommitted changes'; continue; }
+    if (/^[RC]/.test(line)) i += 1; // a rename or copy carries its old path in the next field
+    if (!line.startsWith('!! ')) { soft = soft || 'uncommitted changes'; changed.push(rel); continue; }
     const base = path.basename(rel);
     if (rel.endsWith('/') && REBUILDABLE.includes(base)) rebuild.push(rel.replace(/\/$/, ''));
     else if (!rel.endsWith('/') && (base === 'next-env.d.ts' || base.endsWith('.tsbuildinfo'))) continue;
-    else soft = soft || `ignored file kept: ${rel}`;
+    else { soft = soft || `ignored file kept: ${rel}`; changed.push(rel); }
   }
   for (const f of IN_PROGRESS) {
     if (fs.existsSync(path.join(gitDir, f))) return k(`${f.replace(/_HEAD$/, '').toLowerCase()} in progress`);
@@ -149,15 +208,18 @@ function inspectTree(treePath, opts) {
   const inside = cwdInside(tree);
   if (inside === true) return k('a process is running inside');
   if (inside === null && !opts.manual) return k('cannot check running processes here');
-  const idle = (now - lastSeen) / 3600000;
+  const touched = changedTime(tree, changed);
+  if (touched === null) return k(`active: more than ${MAX_CHANGED} changed paths`);
+  const idle = (now - Math.max(lastSeen, touched)) / 3600000;
   if (idle < hours) return k(`active ${idle.toFixed(1)} h ago`);
 
-  if (soft) return slimVerdict(tree, soft, rebuild, bytes, opts);
-  return { remove: true, reason: `finished and clean, idle ${idle.toFixed(0)} h`, bytes, tree, main, branch, rebuild };
+  if (soft) return slimVerdict(tree, soft, rebuild, opts);
+  const m = opts.size === false ? { bytes: 0, partial: false } : measure(tree);
+  return { remove: true, reason: `finished and clean, idle ${idle.toFixed(0)} h`, bytes: m.bytes, partial: m.partial, tree, main, branch, rebuild };
 }
 
 // A tree kept for its work can still shed rebuildable folders that hold no tracked file.
-function slimVerdict(tree, reason, rebuild, bytes, opts) {
+function slimVerdict(tree, reason, rebuild, opts) {
   const dirs = [];
   for (const rel of rebuild) {
     try {
@@ -169,9 +231,9 @@ function slimVerdict(tree, reason, rebuild, bytes, opts) {
       dirs.push(rel);
     } catch { /* leave it */ }
   }
-  if (!dirs.length) return keep(reason, bytes);
-  const slimBytes = opts.size === false ? 0 : dirs.reduce((n, rel) => n + sizeOf(path.join(tree, rel)), 0);
-  return { remove: false, slim: true, reason: `${reason}; can shed ${dirs.join(', ')}`, bytes, slimBytes, tree, rebuild: dirs };
+  const m = opts.size === false ? { bytes: 0, slimBytes: 0, partial: false } : measure(tree, dirs);
+  if (!dirs.length) return { ...keep(reason, m.bytes), partial: m.partial };
+  return { remove: false, slim: true, reason: `${reason}; can shed ${dirs.join(', ')}`, bytes: m.bytes, slimBytes: m.slimBytes, partial: m.partial, tree, rebuild: dirs };
 }
 
 function deleteRebuildable(info) {
@@ -279,18 +341,33 @@ function clean({ apply = false, hours = 24, root, repo, manual = true } = {}) {
     removable: rows.filter((r) => r.info.remove).reduce((n, r) => n + r.info.bytes, 0),
     slimmable: rows.filter((r) => r.info.slim).reduce((n, r) => n + r.info.slimBytes, 0),
     freed,
+    partial: rows.some((r) => r.info.partial),
   };
 }
 
-// The hub's automatic pass: this hub's own finished trees, at most once an hour, a few
-// seconds at most. Never throws.
-function sweep(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = process.env } = {}) {
+// The hub's automatic pass. The ask only pays for the stamp check and a spawn; the work runs
+// in a detached node process that reads hub state without taking the hub lock. Never throws.
+function sweep(hub, { now = Date.now(), env = process.env, spawnFn = spawn } = {}) {
   const out = { ran: false, removed: 0 };
   try {
     if (env.DAMI_KEEP_TREES === '1') return out;
     const stamp = path.join(hub, '.sweep');
     try { if (now - fs.statSync(stamp).mtimeMs < SWEEP_EVERY_MS) return out; } catch { /* never swept */ }
     fs.writeFileSync(stamp, String(now));
+    out.ran = true;
+    const child = spawnFn(process.execPath, [__filename, '--sweep', hub], { detached: true, stdio: 'ignore', windowsHide: true, env });
+    if (child && child.on) child.on('error', () => {});
+    if (child && child.unref) child.unref();
+  } catch { /* a sweep never fails an ask */ }
+  return out;
+}
+
+// What the background process runs: this hub's own finished trees. A tree with no hub run yet
+// (just being created) is still judged by its age, so a fresh one stays.
+function sweepNow(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = process.env } = {}) {
+  const out = { ran: false, removed: 0 };
+  try {
+    if (env.DAMI_KEEP_TREES === '1') return out;
     out.ran = true;
     const deadline = Date.now() + budgetMs;
     const { byTree, unreadable } = hubRuns(hub);
@@ -300,8 +377,10 @@ function sweep(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = proces
       const info = inspect(tree, { run: byTree.get(tree) || null, now, size: false, manual: false });
       if (info.remove && remove(info).removed) out.removed += 1;
     }
-  } catch { /* a sweep never fails an ask */ }
+  } catch { /* never throws */ }
   return out;
 }
 
-module.exports = { REBUILDABLE, clean, discover, inspect, remove, sweep };
+if (require.main === module && process.argv[2] === '--sweep' && process.argv[3]) sweepNow(process.argv[3]);
+
+module.exports = { REBUILDABLE, clean, discover, inspect, measure, remove, sweep, sweepNow };
