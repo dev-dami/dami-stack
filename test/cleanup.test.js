@@ -764,7 +764,7 @@ test('damistack clean from a linked worktree lists the main checkout\'s .claude/
   add(r, 'of-main');
   const linked = tree(r);
   add(linked, 'of-linked');
-  const count = (out, name) => out.split('\n').filter((l) => l.includes(`/${name} `)).length;
+  const count = (out, name) => out.split('\n').filter((l) => l.includes(`${path.sep}${name} `)).length;
   const sub = path.join(linked, 'sub');
   fs.mkdirSync(sub);
   for (const from of [linked, sub]) {
@@ -835,7 +835,7 @@ test('a mount that appears after the verdict stops the removal and the slim', ()
   backdate(r, t);
   const info = ok(t);
   assert.strictEqual(info.remove, true);
-  const mounted = { mounts: () => `40 22 8:1 /o ${t}/node_modules rw - ext4 /dev/sda1 rw\n` };
+  const mounted = { mounts: () => `40 22 8:1 /o ${path.join(t, 'node_modules').replace(/\\/g, '\\134')} rw - ext4 /dev/sda1 rw\n` };
   const res = cleanup.remove(info, mounted);
   assert.strictEqual(res.removed, false);
   assert.match(res.error, /is mounted at node_modules/);

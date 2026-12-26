@@ -191,11 +191,11 @@ test('CLAUDE_CONFIG_DIR reaches the session through a running tmux server, and n
 test('a GIT_DIR and GIT_WORK_TREE of another repo reach neither git nor the session', { skip }, (t) => {
   t.after(() => { delete process.env.GIT_DIR; delete process.env.GIT_WORK_TREE; });
   const other = repo('other');
-  process.env.GIT_DIR = path.join(other.dir || tmp, '.git');
-  process.env.GIT_WORK_TREE = other.dir || tmp;
+  const { rc, read } = repo('git-env');
+  process.env.GIT_DIR = path.join(other.dir, '.git');
+  process.env.GIT_WORK_TREE = other.dir;
   // The tmux server starts here with them in its own environment, as a long-running one would.
   tmux('new-session', '-d', '-s', 'keeps-the-server-git', 'sleep 60');
-  const { rc, read } = repo('git-env');
   rc('start');
   assert.deepStrictEqual(read('gitenv'), ['dir= tree=']);
   rc('stop');
