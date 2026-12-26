@@ -511,7 +511,7 @@ function help() {
     damistack host rc <name> [start|status|stop|restart]
                            The same, host first
     damistack clean [--apply] [--hours N]
-                           List finished hub and .claude worktrees that are safe to remove (dry run); --apply removes them and trims rebuildable folders from kept trees. Branches stay unless merged. Needs 24 h idle by default
+                           List finished hub and .claude worktrees that are safe to remove (dry run); --apply removes them and trims rebuildable folders from kept trees. Branches stay unless merged. Needs 24 h idle by default. Without Linux's /proc (macOS, Windows) it only lists
     damistack help         Show this help
     damistack --version    Show the version
 `);
@@ -519,17 +519,16 @@ function help() {
 }
 
 function clean() {
-  const { clean: run } = require('../mcp/cleanup');
+  const { clean: run, repoRoots } = require('../mcp/cleanup');
   const args = process.argv.slice(3);
   const i = args.indexOf('--hours');
   const hours = i >= 0 ? Number(args[i + 1]) : 24;
   if (!(hours >= 0)) throw new Error('--hours takes a number of hours.');
   const apply = args.includes('--apply');
-  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true });
-  const repo = top.status === 0 ? top.stdout.trim() : null;
   const mb = (b, partial) => `${partial ? 'at least ' : ''}${(b / 1048576).toFixed(0)} MB`.padStart(partial ? 17 : 8);
-  const out = run({ apply, hours, repo });
+  const out = run({ apply, hours, repo: repoRoots() });
   console.log(`\n  ${bold(apply ? 'Cleaning worktrees' : 'Worktrees (dry run, nothing removed)')}\n`);
+  if (out.blocked) console.log(`    ${yellow(`On this machine clean only lists trees; it removes nothing, with --apply too (${out.blocked}: that needs Linux's /proc).`)}\n`);
   if (!out.rows.length) console.log(`    ${dim('none found')}`);
   for (const { item, info, result } of out.rows) {
     const verdict = result ? (result.slimmed ? green('slimmed') : result.removed ? green('removed') : red(`failed: ${result.error}`)) : info.remove ? yellow('remove') : info.slim ? yellow('slim  ') : dim('keep  ');
