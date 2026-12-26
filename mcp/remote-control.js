@@ -2,6 +2,7 @@
 // the work in both places: over ssh, or in a local `bash -s`. A supervisor inside one tmux
 // session keeps `claude remote-control` up, and its state file never holds the session link.
 const { spawnSync } = require('child_process');
+const { REPO_ENV_NAMES, withoutRepoEnv } = require('./repo-env');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -69,9 +70,10 @@ trust_question() {
     }'
 }
 
-# A session started from inside Claude Code must not pass that session's identity on.
+# A session started from inside Claude Code must not pass that session's identity on, and a
+# GIT_DIR and the like must not point git or the session at another repo.
 clean_env() {
-  unset TMUX TMUX_PANE CLAUDECODE CLAUDE_PID CLAUDE_EFFORT CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_CHILD_NOTES_DIR \\
+  unset ${REPO_ENV_NAMES.join(' ')} TMUX TMUX_PANE CLAUDECODE CLAUDE_PID CLAUDE_EFFORT CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_CHILD_NOTES_DIR \\
     CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_ENVIRONMENT_KIND CLAUDE_CODE_EXECPATH CLAUDE_CODE_SESSION_ID \\
     CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SSE_PORT CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS \\
     CLAUDE_CODE_WORKER_EPOCH \${!CLAUDE_CODE_BRIDGE_@} \${!CLAUDE_CODE_MESSAGING_@}
@@ -522,7 +524,7 @@ function describe(r, control) {
 }
 
 function runLocal(script, timeoutMs) {
-  const r = spawnSync('bash', ['-s'], { input: script, encoding: 'utf8', windowsHide: true, timeout: timeoutMs });
+  const r = spawnSync('bash', ['-s'], { input: script, encoding: 'utf8', windowsHide: true, timeout: timeoutMs, env: withoutRepoEnv() });
   if (r.error) return { status: 1, stdout: '', stderr: r.error.message };
   return r;
 }
