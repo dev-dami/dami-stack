@@ -357,6 +357,7 @@ mark() {
 end_session() {
   endtree $(panes) || fail "some processes of $S would not stop"
   $T kill-session -t "=$S" 2>/dev/null
+  rm -f "$D/$S".*.sh
   mark "$1" "$2"
 }
 not_inside() {
@@ -436,6 +437,8 @@ if [ -z "$(git -C "$R" status --porcelain)" ]; then git -C "$R" checkout -q --de
 umask 077
 mkdir -p "$D"
 rm -f "$F"
+# One file per launch, so a start that loses the race removes only its own.
+SH="$D/$S.$$.sh"
 EVERY=${idleEvery ?? '$((IDLE / 4)); [ "$EVERY" -gt 300 ] && EVERY=300; [ "$EVERY" -lt 1 ] && EVERY=1'}
 {
   printf '%s=%q\\n' PATH "$PATH" S "$S" T "$T" R "$R" F "$F" CAP "$CAP" IDLE "$IDLE" EVERY "$EVERY" POLL ${poll} PAUSES "$PAUSES" TRUST ${q(trust ? '1' : '')} TITLE ${q(title)}
@@ -446,10 +449,10 @@ ${LIB}
 clean_env
 ${SUPERVISOR}
 DAMI_RC_END
-} > "$D/$S.sh"
+} > "$SH"
 # Wide, so the link stays on one line.
-$T new-session -d -s "$S" -x 200 -y 50 -c "$R" bash "$D/$S.sh" \\; set-option -t "=$S:" @dami_rc 1 \\
-  || { rm -f "$D/$S.sh"; fail 'tmux could not start a session'; }
+$T new-session -d -s "$S" -x 200 -y 50 -c "$R" bash "$SH" \\; set-option -t "=$S:" @dami_rc 1 \\
+  || { rm -f "$SH"; fail 'tmux could not start a session'; }
 
 up= end=$(($(now) + ${wait}))
 while [ "$(now)" -lt "$end" ] && has "$S"; do

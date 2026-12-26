@@ -21,11 +21,11 @@ const SWEEP_BUDGET_MS = 600000;
 
 const keep = (reason, bytes = 0) => ({ remove: false, reason, bytes });
 
-// The caller's GIT_DIR, GIT_INDEX_FILE and the like would point git at another tree.
-function gitEnv() {
-  const env = { ...process.env };
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE']) delete env[name];
-  return env;
+// The caller's GIT_DIR, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY and the like would point git at another
+// tree or object store, so only the variables that describe the machine's git pass.
+const GIT_ENV_KEPT = ['GIT_EXEC_PATH', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'];
+function gitEnv(from = process.env) {
+  return Object.fromEntries(Object.entries(from).filter(([name]) => !/^GIT_/i.test(name) || GIT_ENV_KEPT.includes(name.toUpperCase())));
 }
 
 function git(cwd, args, { timeout = 15000, input } = {}) {
@@ -106,8 +106,8 @@ const PROCS = {
   kernel: notUserProcess,
 };
 
-// Whether a process has its cwd or an open file in the tree: 'yes', 'no', 'unknown' when one that
-// counts can't be read, 'no-proc' where there is no /proc at all. Without root, other users'
+// Whether a process has its cwd or an open file in the tree: 'yes', 'no', or 'unknown' when there
+// is no process table (no /proc) or a process that counts can't be read. Without root, other users'
 // processes are normally unreadable, so those are skipped; our own, and all of them as root, count.
 function treeInUse(tree, procs = PROCS) {
   const gone = (err) => err.code === 'ENOENT' || err.code === 'ESRCH'; // The process just ended.
@@ -117,7 +117,7 @@ function treeInUse(tree, procs = PROCS) {
     try { return !procs.uids(pid).includes(procs.me); } catch (e) { return gone(e); }
   };
   let pids;
-  try { pids = procs.pids(); } catch (err) { return err.code === 'ENOENT' ? 'no-proc' : 'unknown'; }
+  try { pids = procs.pids(); } catch { return 'unknown'; }
   // A table without the process we know is there can't be trusted.
   let unknown = !pids.includes(procs.me === 0 ? '1' : String(process.pid));
   for (const pid of pids) {
@@ -136,15 +136,25 @@ function mountPoints(text) {
     .map((p) => p.replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8))));
 }
 
+// Why no tree at all can be cleared on this machine, or null: a table every verdict needs is missing.
+function blindSpot({ procs = PROCS, mounts = readMounts } = {}) {
+  if (!mountPoints(mounts()).length) return 'cannot check mounts here';
+  try { procs.pids(); return null; } catch { return 'cannot check running processes here'; }
+}
+
 // The first mount at or under the tree, or null.
 const mountIn = (text, tree) => mountPoints(text).find((p) => within(p, tree)) || null;
 
+// The live mount table as mountinfo text, '' where there is none to read; tests pass their own.
+function readMounts() {
+  if (process.platform !== 'linux') return '';
+  try { return fs.readFileSync('/proc/self/mountinfo', 'utf8'); } catch { return ''; }
+}
+
 // Why a mount forbids deleting in this tree, or null. Deleting would reach into the mounted data.
-function mountBlocks(tree) {
-  if (process.platform !== 'linux') return null;
-  let text = '';
-  try { text = fs.readFileSync('/proc/self/mountinfo', 'utf8'); } catch { /* reported below */ }
-  if (!mountPoints(text).length) return 'cannot check mounts';
+function mountBlocks(tree, mounts = readMounts) {
+  const text = mounts();
+  if (!mountPoints(text).length) return 'cannot check mounts here';
   const at = mountIn(text, tree);
   return at ? `a file system is mounted at ${path.relative(tree, at) || 'the tree'}` : null;
 }
@@ -217,28 +227,33 @@ function pidAlive(pid) {
 }
 
 const MAX_CHANGED = 2000;
+const ACTIVITY_MS = 10000;
 
-// Newest mtime of the paths git reported (a folder: itself and its direct children).
-// null when there are too many to look at, which the caller treats as active.
-function changedTime(tree, rels) {
+// Newest mtime of the paths git reported, folders with everything in them: git names only the
+// folder, whose own mtime does not move when a file deep inside is edited. The rebuildable
+// folders in `skip` are not entered. Returns { newest, why }; why is set when the look could
+// not finish, which must keep the tree.
+function changedTime(tree, rels, skip, deadline) {
+  const unfinished = (rel) => ({ newest: 0, why: `activity not fully checked: ${rel}` });
+  const skipped = new Set(skip);
+  const stack = rels.map((rel) => ({ rel: rel.replace(/\/$/, ''), named: true }));
   let newest = 0;
-  let count = 0;
-  const look = (p) => {
-    count += 1;
-    try { newest = Math.max(newest, fs.lstatSync(p).mtimeMs); return true; } catch { return false; }
-  };
-  for (const rel of rels) {
-    if (count > MAX_CHANGED) return null;
+  for (let count = 1; stack.length; count += 1) {
+    const { rel, named } = stack.pop();
+    if (skipped.has(rel)) continue;
+    if (count > MAX_CHANGED) return { newest: 0, why: `active: more than ${MAX_CHANGED} changed paths` };
+    if (Date.now() >= deadline) return unfinished(rel);
     const p = path.join(tree, rel);
-    if (!look(p) || !rel.endsWith('/')) continue;
-    let names = [];
-    try { names = fs.readdirSync(p); } catch { /* unreadable */ }
-    for (const name of names) {
-      if (count > MAX_CHANGED) return null;
-      look(path.join(p, name));
+    try {
+      const st = fs.lstatSync(p);
+      newest = Math.max(newest, st.mtimeMs);
+      if (st.isDirectory()) for (const name of fs.readdirSync(p)) stack.push({ rel: `${rel}/${name}`, named: false });
+    } catch (err) {
+      // A path git named may be a deleted file. One that goes away during the walk is activity.
+      if (!named || (err.code !== 'ENOENT' && err.code !== 'ENOTDIR')) return unfinished(rel);
     }
   }
-  return count > MAX_CHANGED ? null : newest;
+  return { newest, why: null };
 }
 
 function lastActivity(gitDir, tree, run) {
@@ -251,8 +266,8 @@ function lastActivity(gitDir, tree, run) {
 }
 
 // Returns { remove, reason, bytes, ... }. opts: run (hub run for this tree, or null), hours,
-// now, manual (the user ran the command by hand, so a machine without /proc is accepted),
-// size (false skips measuring), scanMs (time limit for looking into rebuildable folders).
+// now, size (false skips measuring), scanMs (time limit for looking into rebuildable folders),
+// activityMs (the same for changed ones), procs and mounts (tables to use instead of the live ones).
 function inspect(treePath, opts = {}) {
   try {
     return inspectTree(treePath, opts);
@@ -341,11 +356,11 @@ function inspectTree(treePath, opts) {
 
   // Quiet for a while, no mount in it, nothing precious in its rebuildable folders, and, last
   // because it can change at any moment, nothing alive in it.
-  const touched = changedTime(tree, changed);
-  if (touched === null) return k(`active: more than ${MAX_CHANGED} changed paths`);
-  const idle = (now - Math.max(lastSeen, touched)) / 3600000;
+  const touched = changedTime(tree, changed, rebuild, Date.now() + (opts.activityMs === undefined ? ACTIVITY_MS : opts.activityMs));
+  if (touched.why) return k(touched.why);
+  const idle = (now - Math.max(lastSeen, touched.newest)) / 3600000;
   if (idle < hours) return k(`active ${idle.toFixed(1)} h ago`);
-  const mount = mountBlocks(tree);
+  const mount = mountBlocks(tree, opts.mounts);
   if (mount) return k(mount);
   const deadline = Date.now() + (opts.scanMs === undefined ? SCAN_MS : opts.scanMs);
   rebuild = rebuild.filter((rel) => {
@@ -353,9 +368,9 @@ function inspectTree(treePath, opts) {
     soft = soft || why;
     return !why;
   });
-  const used = treeInUse(tree);
+  const used = treeInUse(tree, opts.procs);
   if (used === 'yes') return k('a process is using it');
-  if (used === 'unknown' || (used === 'no-proc' && !opts.manual)) return k('cannot check running processes here');
+  if (used !== 'no') return k('cannot check running processes here');
 
   if (soft) return slimVerdict(tree, soft, rebuild, opts);
   const m = opts.size === false ? { bytes: 0, partial: false } : measure(tree);
@@ -380,14 +395,14 @@ function slimVerdict(tree, reason, rebuild, opts) {
   return { remove: false, slim: true, reason: `${reason}; can shed ${dirs.join(', ')}`, bytes: m.bytes, slimBytes: m.slimBytes, partial: m.partial, tree, rebuild: dirs };
 }
 
-function deleteRebuildable(info) {
+function deleteRebuildable(info, { mounts } = {}) {
   const root = real(info.tree);
   for (const rel of info.rebuild) {
     const p = path.join(root, rel);
     const st = fs.lstatSync(p);
     if (!st.isDirectory() || st.isSymbolicLink()) throw new Error(`${rel} is not a real folder`);
     if (!real(p).startsWith(root + path.sep)) throw new Error(`${rel} leaves the tree`);
-    const mount = mountBlocks(root);
+    const mount = mountBlocks(root, mounts);
     if (mount) throw new Error(mount);
     fs.rmSync(p, { recursive: true, force: true });
   }
@@ -395,10 +410,10 @@ function deleteRebuildable(info) {
 
 // Removes a tree inspect() cleared a moment ago. If git refuses, the tree stays.
 // Returns { removed, branchDeleted, error }.
-function remove(info) {
+function remove(info, { mounts } = {}) {
   const out = { removed: false, branchDeleted: false, error: null };
   try {
-    out.error = mountBlocks(info.tree);
+    out.error = mountBlocks(info.tree, mounts);
     if (out.error) return out;
     const r = git(info.main, ['worktree', 'remove', info.tree], { timeout: 120000 });
     if (!r.ok) { out.error = r.err.trim().split('\n')[0] || 'git worktree remove failed'; return out; }
@@ -437,7 +452,21 @@ function subdirs(dir) {
   try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(dir, d.name)); } catch { return []; }
 }
 
-// Every candidate tree: all hubs, plus the repo's own .claude/worktrees when given.
+// The folders whose .claude/worktrees belong to the repo at cwd: the checkout cwd is in and, from a
+// linked worktree, the main one. [] outside a repo.
+function repoRoots(cwd = process.cwd()) {
+  const roots = new Set();
+  const top = git(cwd, ['rev-parse', '--show-toplevel']);
+  const common = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  try { if (top.ok) roots.add(real(top.out.replace(/\r?\n$/, ''))); } catch { /* gone */ }
+  try {
+    const dir = common.ok ? real(common.out.replace(/\r?\n$/, '')) : '';
+    if (path.basename(dir) === '.git') roots.add(path.dirname(dir));
+  } catch { /* gone */ }
+  return [...roots];
+}
+
+// Every candidate tree: all hubs, plus .claude/worktrees of the repo folder, or folders, when given.
 function discover({ root = hubRoot(), repo = null } = {}) {
   const items = [];
   for (const hub of subdirs(root)) {
@@ -449,8 +478,10 @@ function discover({ root = hubRoot(), repo = null } = {}) {
   if (repo) {
     const all = new Map();
     for (const hub of subdirs(root)) for (const [k, v] of hubRuns(hub).byTree) all.set(k, v);
-    for (const tree of subdirs(path.join(repo, '.claude', 'worktrees'))) {
-      items.push({ tree, source: '.claude/worktrees', run: all.get(tree) || null, unreadable: false });
+    for (const dir of [].concat(repo)) {
+      for (const tree of subdirs(path.join(dir, '.claude', 'worktrees'))) {
+        items.push({ tree, source: '.claude/worktrees', run: all.get(tree) || null, unreadable: false });
+      }
     }
   }
   return items;
@@ -471,17 +502,19 @@ function recheck(item, info, { root, repo, ...opts }) {
   return { ...now, bytes: info.bytes, slimBytes: info.slimBytes, partial: info.partial };
 }
 
-// For `damistack clean`. Returns rows [{ item, info, result }] and totals.
-function clean({ apply = false, hours = 24, root, repo, manual = true } = {}) {
+// For `damistack clean`. Returns rows [{ item, info, result }], totals, and `blocked`: why nothing
+// can be removed on this machine, or null.
+function clean({ apply = false, hours = 24, root, repo, procs, mounts } = {}) {
+  const tables = { procs, mounts };
   const rows = [];
   for (const item of discover({ root, repo })) {
-    let info = judge(item, { hours, manual });
-    if (apply && (info.slim || info.remove)) info = recheck(item, info, { hours, manual, root, repo });
+    let info = judge(item, { hours, ...tables });
+    if (apply && (info.slim || info.remove)) info = recheck(item, info, { hours, ...tables, root, repo });
     const row = { item, info, result: null };
     if (apply && info.slim) {
-      try { deleteRebuildable(info); row.result = { slimmed: true, removed: false }; } catch (err) { row.result = { removed: false, error: err.message }; }
+      try { deleteRebuildable(info, tables); row.result = { slimmed: true, removed: false }; } catch (err) { row.result = { removed: false, error: err.message }; }
     } else if (apply && info.remove) {
-      row.result = remove(info);
+      row.result = remove(info, tables);
     }
     rows.push(row);
   }
@@ -493,6 +526,7 @@ function clean({ apply = false, hours = 24, root, repo, manual = true } = {}) {
     removable: rows.filter((r) => r.info.remove).reduce((n, r) => n + r.info.bytes, 0),
     slimmable: rows.filter((r) => r.info.slim).reduce((n, r) => n + r.info.slimBytes, 0),
     freed,
+    blocked: blindSpot(tables),
     partial: rows.some((r) => r.info.partial),
   };
 }
@@ -516,7 +550,7 @@ function sweep(hub, { now = Date.now(), env = process.env, spawnFn = spawn } = {
 
 // What the background process runs: this hub's own finished trees. A tree with no hub run yet
 // (just being created) is still judged by its age, so a fresh one stays.
-function sweepNow(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = process.env } = {}) {
+function sweepNow(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = process.env, procs, mounts } = {}) {
   const out = { ran: false, removed: 0 };
   try {
     if (env.DAMI_KEEP_TREES === '1') return out;
@@ -526,8 +560,8 @@ function sweepNow(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = pro
       if (Date.now() >= deadline) break;
       const { byTree, unreadable } = hubRuns(hub); // Read per tree: a run may have started since.
       if (unreadable) return out;
-      const info = inspect(tree, { run: byTree.get(tree) || null, now, size: false, manual: false });
-      if (info.remove && remove(info).removed) out.removed += 1;
+      const info = inspect(tree, { run: byTree.get(tree) || null, now, size: false, procs, mounts });
+      if (info.remove && remove(info, { mounts }).removed) out.removed += 1;
     }
   } catch { /* never throws */ }
   return out;
@@ -535,4 +569,4 @@ function sweepNow(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = pro
 
 if (require.main === module && process.argv[2] === '--sweep' && process.argv[3]) sweepNow(process.argv[3]);
 
-module.exports = { REBUILDABLE, clean, deleteRebuildable, discover, inspect, measure, mountIn, mountPoints, notUserProcess, remove, sweep, sweepNow, treeInUse };
+module.exports = { REBUILDABLE, clean, deleteRebuildable, discover, gitEnv, inspect, measure, mountIn, mountPoints, notUserProcess, remove, repoRoots, sweep, sweepNow, treeInUse };

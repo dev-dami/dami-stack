@@ -209,6 +209,32 @@ test('a leading dash in the title is safe, and stop leaves no script', { skip },
   assert.ok(!fs.existsSync(path.join(home, '.dami', 'rc', `${session}.sh`)));
 });
 
+test('a start that loses the race removes only its own script', { skip }, () => {
+  const { rc } = repo('ok', 'race');
+  const real = spawnSync('which', ['tmux'], { encoding: 'utf8' }).stdout.trim();
+  // Stands in for the winner: tmux refuses the new session, and the winner's script is already there.
+  bin('tmux', `#!/bin/bash
+if [ -e "${home}/failnew" ] && [[ " $* " == *" new-session "* ]]; then
+  while [ "$1" != -s ]; do shift; done
+  echo "$2" > "${home}/loser"
+  echo winner > "${home}/.dami/rc/$2.sh"
+  exit 1
+fi
+exec "${real}" "$@"
+`);
+  fs.writeFileSync(path.join(home, 'failnew'), '');
+  try {
+    assert.throws(() => rc('start'), /could not start/);
+  } finally {
+    fs.rmSync(path.join(home, 'failnew'));
+    fs.rmSync(path.join(home, '.local', 'bin', 'tmux'));
+  }
+  const session = fs.readFileSync(path.join(home, 'loser'), 'utf8').trim();
+  const dir = path.join(home, '.dami', 'rc');
+  assert.strictEqual(fs.readFileSync(path.join(dir, `${session}.sh`), 'utf8').trim(), 'winner');
+  assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.sh')), [`${session}.sh`]);
+});
+
 test('an empty HOME is an error', { skip }, (t) => {
   t.after(() => { process.env.HOME = home; });
   const { rc } = repo('ok');

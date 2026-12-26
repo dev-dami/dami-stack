@@ -8,7 +8,26 @@ const test = require('node:test');
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dami-clean-')));
 process.env.DAMI_HUB_DIR = path.join(tmp, 'hub');
-const cleanup = require('../mcp/cleanup');
+// Before anything runs git: an inherited GIT_DIR, GIT_INDEX_FILE and the like would send the fixtures into the caller's repo.
+for (const name of Object.keys(process.env)) if (/^GIT_/i.test(name) && name !== 'GIT_EXEC_PATH') delete process.env[name];
+const live = require('../mcp/cleanup');
+
+// What this machine runs and mounts must not decide the eligibility tests, so they get a quiet
+// process table and a plain mount table. LIVE as options asks the real machine instead (Linux only).
+const LINUX = process.platform === 'linux';
+const LIVE = { procs: undefined, mounts: undefined };
+const QUIET = {
+  procs: { me: 1000, pids: () => [String(process.pid)], cwd: () => '/', fds: () => [], uids: () => [1000], kernel: () => false },
+  mounts: () => '22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n',
+};
+const cleanup = {
+  ...live,
+  inspect: (p, opts) => live.inspect(p, { ...QUIET, ...opts }),
+  clean: (opts) => live.clean({ ...QUIET, ...opts }),
+  sweepNow: (hub, opts) => live.sweepNow(hub, { ...QUIET, ...opts }),
+  remove: (info, opts) => live.remove(info, { ...QUIET, ...opts }),
+  deleteRebuildable: (info, opts) => live.deleteRebuildable(info, { ...QUIET, ...opts }),
+};
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const git = (cwd, ...args) => {
@@ -185,23 +204,69 @@ test('keep: detached HEAD with a commit no other ref has; allow one another ref 
   assert.strictEqual(ok(b).remove, true);
 });
 
-test('keep: a process has its cwd inside (Linux)', { skip: process.platform !== 'linux' }, () => {
+test('keep: a process has its cwd inside (Linux)', { skip: !LINUX }, () => {
   const t = tree(repo());
   const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], { cwd: t, stdio: 'ignore' });
   try {
-    keeps(t, /process is using/);
+    keeps(t, /process is using/, LIVE);
   } finally { child.kill(); }
 });
 
-test('keep: cannot check processes, unless the user ran it by hand', { skip: process.platform !== 'linux' }, () => {
-  // Simulate a platform without /proc by hiding it from readdirSync.
-  const t = tree(repo());
-  const real = fs.readdirSync;
-  fs.readdirSync = (p, ...a) => { if (p === '/proc') throw Object.assign(new Error('no proc'), { code: 'ENOENT' }); return real(p, ...a); };
+// Makes this process look like it runs where there is no /proc, on macOS or on Linux.
+function without({ platform = process.platform, proc = false }, body) {
+  const was = Object.getOwnPropertyDescriptor(process, 'platform');
+  const gone = (p) => !proc && (p === '/proc' || p.startsWith('/proc/'));
+  Object.defineProperty(process, 'platform', { ...was, value: platform });
   try {
-    keeps(t, /cannot check/);
-    assert.strictEqual(ok(t, { manual: true }).remove, true);
-  } finally { fs.readdirSync = real; }
+    return stubFs('readdirSync', gone, fail('ENOENT'), () => stubFs('readFileSync', gone, fail('ENOENT'), body));
+  } finally { Object.defineProperty(process, 'platform', was); }
+}
+
+test('keep, by hand too: no process table', () => {
+  const r = repo();
+  const { root, t } = soloHub(r);
+  put(t, 'node_modules/x.js');
+  backdate(r, t);
+  const noProcs = { ...LIVE, mounts: QUIET.mounts };
+  const none = (body) => stubFs('readdirSync', (p) => p === '/proc', fail('ENOENT'), body);
+  none(() => {
+    keeps(t, /cannot check running processes/, { ...noProcs, manual: true });
+    const [row] = live.clean({ apply: true, root, ...noProcs }).rows;
+    assert.match(row.info.reason, /cannot check running processes/);
+    assert.strictEqual(row.result, null);
+    fs.writeFileSync(path.join(t, 'a.txt'), 'edited');
+    backdate(r, t);
+    live.clean({ apply: true, root, ...noProcs });
+  });
+  assert.ok(fs.existsSync(path.join(t, 'node_modules', 'x.js')), 'slimmed without a process check');
+});
+
+test('keep: no mount table on this platform; nothing is removed or slimmed', () => {
+  const r = repo();
+  const { root, t } = soloHub(r);
+  put(t, 'node_modules/x.js');
+  backdate(r, t);
+  const noMounts = { ...LIVE, procs: QUIET.procs };
+  const info = ok(t);
+  assert.strictEqual(info.remove, true);
+  without({ platform: 'darwin', proc: true }, () => {
+    keeps(t, /cannot check mounts/, noMounts);
+    const [row] = live.clean({ apply: true, root, ...noMounts }).rows;
+    assert.match(row.info.reason, /cannot check mounts/);
+    assert.match(live.remove(info).error, /cannot check mounts/);
+    assert.throws(() => live.deleteRebuildable(info), /cannot check mounts/);
+  });
+  assert.ok(fs.existsSync(path.join(t, 'node_modules', 'x.js')));
+});
+
+test('where there is no /proc the sweep removes nothing', () => {
+  const { root, hub, t } = soloHub(repo());
+  without({ platform: 'darwin' }, () => {
+    assert.strictEqual(live.sweepNow(hub).removed, 0);
+    assert.match(live.clean({ root }).blocked, /cannot check/);
+  });
+  assert.ok(fs.existsSync(t));
+  assert.strictEqual(cleanup.clean({ root }).blocked, null);
 });
 
 test('keep: active within the hours window; --hours moves it', () => {
@@ -253,7 +318,7 @@ test('deletes a branch only when its commits are already in another branch', () 
   const merged = tree(r, 'merged'); // Same commit as main: contained.
   const res = cleanup.remove(ok(merged));
   assert.strictEqual(res.branchDeleted, true);
-  assert.strictEqual(spawnSync('git', ['-C', r, 'rev-parse', '--verify', '-q', 'b-merged']).status, 1);
+  assert.strictEqual(spawnSync('git', ['-C', r, 'rev-parse', '--verify', '-q', 'b-merged'], { env: ENV }).status, 1);
 });
 
 test('a symlinked node_modules is kept and its target is never touched', () => {
@@ -381,8 +446,8 @@ test('a sweep that throws does not fail the ask', () => {
   const saved = { PATH: process.env.PATH, HOST: process.env.DAMI_HOST_CHECK };
   process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
   process.env.DAMI_HOST_CHECK = '0';
-  const real = cleanup.sweep;
-  cleanup.sweep = () => { throw new Error('sweep exploded'); };
+  const real = live.sweep;
+  live.sweep = () => { throw new Error('sweep exploded'); };
   try {
     const { handlers } = require('../mcp/tools');
     const { hubDir } = require('../mcp/store');
@@ -390,7 +455,7 @@ test('a sweep that throws does not fail the ask', () => {
     assert.strictEqual(view.status, 'running');
     assert.ok(fs.existsSync(view.folder));
   } finally {
-    cleanup.sweep = real;
+    live.sweep = real;
     process.env.PATH = saved.PATH;
     if (saved.HOST === undefined) delete process.env.DAMI_HOST_CHECK; else process.env.DAMI_HOST_CHECK = saved.HOST;
   }
@@ -523,6 +588,36 @@ test('activity: a nested file edited just now keeps an otherwise idle dirty tree
   assert.match(ok(t3).reason, /active/);
 });
 
+test('activity: a file edited deep in an untracked folder keeps the tree; its rebuildable folders are not walked', () => {
+  const r = repo();
+  const { root, t } = soloHub(r);
+  put(t, 'deep/one/two/edit.txt');
+  put(t, 'deep/node_modules/x.js');
+  for (let i = 0; i < 2100; i += 1) fs.writeFileSync(path.join(t, 'deep', 'node_modules', `f${i}`), '');
+  backdate(r, t);
+  assert.deepStrictEqual(ok(t).rebuild, ['deep/node_modules'], 'all old: it can be slimmed');
+  fs.utimesSync(path.join(t, 'deep', 'one', 'two', 'edit.txt'), new Date(), new Date());
+  assert.match(ok(t).reason, /^active 0\.0 h/);
+  cleanup.clean({ apply: true, root });
+  assert.ok(fs.existsSync(path.join(t, 'deep', 'node_modules', 'x.js')), 'slimmed while being worked in');
+});
+
+test('activity: a check that cannot finish keeps the tree unslimmed', () => {
+  const r = repo();
+  const t = dirty(r, 'unfinished');
+  put(t, 'deep/one/two/old.txt');
+  backdate(r, t);
+  assert.ok(ok(t).slim);
+  const stuck = (why, opts) => { const i = ok(t, opts); assert.ok(!i.slim && !i.remove); assert.match(i.reason, why); };
+  stuck(/activity not fully checked/, { activityMs: -1 });
+  const at = path.join(t, 'deep', 'one', 'two');
+  stubFs('readdirSync', (p) => p === at, fail('EACCES'), () => stuck(/activity not fully checked/));
+  stubFs('lstatSync', (p) => p === path.join(at, 'old.txt'), fail('EIO'), () => stuck(/activity not fully checked/));
+  for (let i = 0; i < 2100; i += 1) fs.writeFileSync(path.join(at, `f${i}`), '');
+  backdate(r, t);
+  stuck(/more than 2000/);
+});
+
 test('activity: more than 2000 changed paths count as active', () => {
   const r = repo();
   const t = tree(r, 'many');
@@ -535,7 +630,8 @@ test('activity: more than 2000 changed paths count as active', () => {
   assert.match(ok(t).reason, /more than 2000/);
 });
 
-test('the sweep: the ask only spawns; a detached child removes later', async () => {
+test('the sweep: the ask only spawns; a detached child removes later (Linux)', { skip: !LINUX }, async (ctx) => {
+  if (live.treeInUse(path.join(tmp, 'nobody')) !== 'no') return ctx.skip('a process of ours cannot be read here');
   const r = repo();
   const hub = hubWith({ r1: 'done' });
   const a = hubTree(r, hub, 'r1');
@@ -623,6 +719,72 @@ test('GIT_INDEX_FILE in the environment does not hide the tree\'s own index', ()
   try { keeps(t, /hidden from git status/); } finally { delete process.env.GIT_INDEX_FILE; }
 });
 
+test('an inherited object store does not hide a commit only the reflog has', () => {
+  const r = repo();
+  const { root, t } = soloHub(r);
+  const objects = path.join(tmp, `objects${n += 1}`);
+  fs.cpSync(path.join(r, '.git', 'objects'), objects, { recursive: true });
+  git(t, 'commit', '-q', '--allow-empty', '-m', 'lost');
+  git(t, 'reset', '-q', '--hard', 'HEAD~1');
+  backdate(r, t);
+  process.env.GIT_OBJECT_DIRECTORY = objects;
+  try {
+    keeps(t, /only its reflog has/);
+    cleanup.clean({ apply: true, root });
+  } finally { delete process.env.GIT_OBJECT_DIRECTORY; }
+  assert.ok(fs.existsSync(t));
+});
+
+test('git child processes get none of the caller\'s repo overrides', () => {
+  const bad = { GIT_DIR: 'x', GIT_OBJECT_DIRECTORY: 'x', GIT_ALTERNATE_OBJECT_DIRECTORIES: 'x', GIT_SHALLOW_FILE: 'x', GIT_GRAFT_FILE: 'x', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.bare', GIT_CONFIG_VALUE_0: 'true', GIT_REPLACE_REF_BASE: 'x', GIT_CEILING_DIRECTORIES: 'x' };
+  const good = { PATH: '/bin', GIT_EXEC_PATH: '/g', GIT_CONFIG_GLOBAL: '/c' };
+  assert.deepStrictEqual(live.gitEnv({ ...bad, ...good }), good);
+  const known = spawnSync('git', ['rev-parse', '--local-env-vars'], { encoding: 'utf8', env: ENV }).stdout.trim().split('\n');
+  assert.ok(known.includes('GIT_OBJECT_DIRECTORY'));
+  assert.deepStrictEqual(live.gitEnv(Object.fromEntries(known.map((k) => [k, 'x']))), {});
+});
+
+// The real command, with its own home and hub folder.
+const cli = (cwd, { node = [], env = {}, args = [] } = {}) => {
+  const home = path.join(tmp, `home${n += 1}`);
+  fs.mkdirSync(home);
+  const r = spawnSync(process.execPath, [...node, path.join(__dirname, '..', 'bin', 'damistack.js'), 'clean', ...args], { cwd, encoding: 'utf8', env: { ...ENV, HOME: home, USERPROFILE: home, DAMI_HUB_DIR: path.join(home, 'hub'), ...env } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return r.stdout;
+};
+
+test('damistack clean from a linked worktree lists the main checkout\'s .claude/worktrees too, each tree once', () => {
+  const r = repo();
+  const add = (base, name) => {
+    const p = path.join(base, '.claude', 'worktrees', name);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    git(r, 'worktree', 'add', '-q', '-b', name, p);
+    return p;
+  };
+  add(r, 'of-main');
+  const linked = tree(r);
+  add(linked, 'of-linked');
+  const count = (out, name) => out.split('\n').filter((l) => l.includes(`/${name} `)).length;
+  const sub = path.join(linked, 'sub');
+  fs.mkdirSync(sub);
+  for (const from of [linked, sub]) {
+    const out = cli(from);
+    assert.strictEqual(count(out, 'of-main'), 1, out);
+    assert.strictEqual(count(out, 'of-linked'), 1, out);
+  }
+  assert.strictEqual(count(cli(r), 'of-main'), 1);
+  assert.strictEqual(count(cli(linked, { env: { GIT_DIR: path.join(tmp, 'elsewhere') } }), 'of-main'), 1, 'GIT_DIR misled it');
+  assert.match(cli(tmp), /none found/);
+});
+
+test('damistack clean says plainly that it removes nothing without Linux\'s /proc', () => {
+  const r = repo();
+  const mac = path.join(tmp, 'mac.js');
+  fs.writeFileSync(mac, "Object.defineProperty(process, 'platform', { value: 'darwin' });");
+  assert.match(cli(r, { node: ['-r', mac] }), /only lists trees.*removes nothing/);
+  if (LINUX) assert.doesNotMatch(cli(r), /removes nothing/);
+});
+
 test('keep: a git repo nested in a rebuildable folder; its siblings may still be slimmed', () => {
   const r = ignoring(['dist'], { 'package.json': '{}' });
   const { root, t } = soloHub(r);
@@ -659,31 +821,30 @@ test('mountinfo: octal escapes are decoded, and only mounts at or under the tree
   assert.strictEqual(cleanup.mountIn(text, '/w/tree'), null);
 });
 
-test('keep: unreadable mountinfo (Linux)', { skip: process.platform !== 'linux' }, () => {
+test('keep: unreadable mountinfo (Linux)', { skip: !LINUX }, () => {
   const t = tree(repo());
   for (const answer of [fail('EACCES'), () => '']) {
-    stubFs('readFileSync', (p) => p === '/proc/self/mountinfo', answer, () => keeps(t, /cannot check mounts/));
+    stubFs('readFileSync', (p) => p === '/proc/self/mountinfo', answer, () => keeps(t, /cannot check mounts/, LIVE));
   }
 });
 
-test('a mount that appears after the verdict stops the removal and the slim (Linux)', { skip: process.platform !== 'linux' }, () => {
+test('a mount that appears after the verdict stops the removal and the slim', () => {
   const r = repo();
   const t = tree(r);
   put(t, 'node_modules/x.js');
   backdate(r, t);
   const info = ok(t);
   assert.strictEqual(info.remove, true);
-  stubFs('readFileSync', (p) => p === '/proc/self/mountinfo', () => `40 22 8:1 /o ${t}/node_modules rw - ext4 /dev/sda1 rw\n`, () => {
-    const res = cleanup.remove(info);
-    assert.strictEqual(res.removed, false);
-    assert.match(res.error, /mount/);
-    assert.throws(() => cleanup.deleteRebuildable(info), /mount/);
-  });
+  const mounted = { mounts: () => `40 22 8:1 /o ${t}/node_modules rw - ext4 /dev/sda1 rw\n` };
+  const res = cleanup.remove(info, mounted);
+  assert.strictEqual(res.removed, false);
+  assert.match(res.error, /is mounted at node_modules/);
+  assert.throws(() => cleanup.deleteRebuildable(info, mounted), /is mounted at node_modules/);
   assert.ok(fs.existsSync(path.join(t, 'node_modules', 'x.js')));
 });
 
 test('keep, unslimmed: a bind mount in a rebuildable folder (root)', (ctx) => {
-  if (process.platform !== 'linux' || process.getuid() !== 0) return ctx.skip('needs root on Linux');
+  if (!LINUX || process.getuid() !== 0) return ctx.skip('needs root on Linux');
   const r = repo();
   const { root, t } = soloHub(r);
   const outside = path.join(tmp, 'mounted');
@@ -694,9 +855,9 @@ test('keep, unslimmed: a bind mount in a rebuildable folder (root)', (ctx) => {
   backdate(r, t);
   if (spawnSync('mount', ['--bind', outside, at]).status !== 0) return ctx.skip('mount does not work here');
   try {
-    keeps(t, /mounted/);
-    assert.ok(!ok(t).slim);
-    cleanup.clean({ apply: true, root });
+    keeps(t, /mounted/, LIVE);
+    assert.ok(!ok(t, LIVE).slim);
+    live.clean({ apply: true, root });
     assert.ok(fs.existsSync(path.join(outside, 'precious.txt')));
   } finally { spawnSync('umount', [at]); }
 });
@@ -786,20 +947,29 @@ test('a reflog entry whose commit is gone does not keep the tree; an unreadable 
   stubFs('readFileSync', (p) => p === log, fail('EACCES'), () => keeps(t, /reflog/));
 });
 
-test('keep: a process elsewhere has a file in the tree open (Linux)', { skip: process.platform !== 'linux' }, () => {
+test('keep: a process elsewhere has a file in the tree open (Linux)', { skip: !LINUX }, () => {
   const t = tree(repo());
   const fd = fs.openSync(path.join(t, 'a.txt'), 'r');
-  try { keeps(t, /process is using/, { manual: true }); } finally { fs.closeSync(fd); }
-  assert.strictEqual(ok(t, { manual: true }).remove, true);
+  try { keeps(t, /process is using/, LIVE); } finally { fs.closeSync(fd); }
+  assert.doesNotMatch(ok(t, LIVE).reason, /process is using/);
 });
 
-test('keep by hand: a process whose cwd or files cannot be read; kernel threads are skipped (Linux)', { skip: process.platform !== 'linux' }, () => {
+test('keep: one of our processes whose cwd or files cannot be read; kernel threads are skipped (Linux)', { skip: !LINUX }, () => {
   const t = tree(repo());
-  stubFs('readlinkSync', (p) => p === '/proc/1/cwd', fail('EACCES'), () => keeps(t, /cannot check/, { manual: true }));
-  stubFs('readdirSync', (p) => p === '/proc/1/fd', fail('EACCES'), () => keeps(t, /cannot check/, { manual: true }));
+  const own = `/proc/${process.pid}`;
+  const before = ok(t, LIVE).reason;
+  stubFs('readlinkSync', (p) => p === `${own}/cwd`, fail('EACCES'), () => keeps(t, /cannot check/, LIVE));
+  stubFs('readdirSync', (p) => p === `${own}/fd`, fail('EACCES'), () => keeps(t, /cannot check/, LIVE));
   const kernel = (p) => { const m = /^\/proc\/(\d+)\/cwd$/.exec(p); return Boolean(m) && cleanup.notUserProcess(m[1]); };
-  stubFs('readlinkSync', kernel, fail('EACCES'), () => assert.strictEqual(ok(t, { manual: true }).remove, true));
+  stubFs('readlinkSync', kernel, fail('EACCES'), () => assert.strictEqual(ok(t, LIVE).reason, before));
   assert.strictEqual(cleanup.notUserProcess(process.pid), false);
+});
+
+test('a tree may go when the only unreadable processes are other users\'; an unreadable one of ours keeps it', () => {
+  const t = tree(repo());
+  const table = (uid) => ({ procs: procs(1000, { 1: { uids: [0], cwd: 'EACCES' }, [process.pid]: { uids: [1000], cwd: '/' }, 7: { uids: [uid], cwd: '/', fds: 'EACCES' } }) });
+  assert.strictEqual(ok(t, table(1001)).remove, true);
+  keeps(t, /cannot check/, table(1000));
 });
 
 test('if git refuses, the tree and its rebuildable folders stay and git\'s reason is reported', () => {
@@ -883,7 +1053,7 @@ test('unreadable processes: another user\'s is skipped unless we are root; our o
 });
 
 test('an unprivileged user can remove a finished tree, by hand and in the sweep (root on Linux)', (ctx) => {
-  if (process.platform !== 'linux' || process.getuid() !== 0) return ctx.skip('needs root on Linux');
+  if (!LINUX || process.getuid() !== 0) return ctx.skip('needs root on Linux');
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-nobody-'));
   try {
     // An unused uid, so it owns no other process.
