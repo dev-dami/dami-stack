@@ -158,7 +158,7 @@ damistack rc restart vps      # a host
 |---|---|
 | `start` | Accepts the folder's trust question for you, waits up to 40 seconds, and prints the link. If it can't connect, it says why and leaves nothing running |
 | Drops | When claude exits, for example after 10 minutes without network, it is started again once the network is back. After 5 exits within 10 minutes it gives up, and `status` says so |
-| Idle | Stops after 24 hours in which no transcript for this folder changed and no session ran a tool. Set `--idle-hours N`, or 0 to turn it off |
+| Idle | Stops after 24 hours in which no transcript for this folder or its sessions changed and no session ran a tool. What it can't judge counts as active: a session whose transcripts it can't find, or a server that started over a minute after its session. `status` names what keeps it up. Set `--idle-hours N`, or 0 to turn it off |
 | Sessions | At most 4 at once. Set `--capacity N` |
 | `stop` | Ends every process in that one tmux session, and nothing else |
 | `status` | State, link, uptime, idle time, restarts and last exit, plus a read-only list of other Remote Control processes on that machine |

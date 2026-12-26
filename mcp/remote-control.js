@@ -72,10 +72,10 @@ endtree() {
   all=$(tree "$@")
   [ -n "$all" ] || return 0
   kill -TERM $all 2>/dev/null
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+  for ((i = 0; i < 40; i++)); do
     left=$(living $all)
     [ -n "$left" ] || return 0
-    sleep 0.5
+    sleep 0.2
   done
   kill -KILL $(tree $left) 2>/dev/null
   sleep 0.5
@@ -279,13 +279,14 @@ not_inside() {
 
 report() {
   local st why pid created url a
+  # The session first: once it is gone, the state file is final. It can end at any point here.
+  created=$($T display-message -pt "=$S:" '#{session_created}' 2>/dev/null)
   st=$(get state) why=$(get reason) pid=$(get pid)
-  if has "$S"; then
-    created=$($T display-message -pt "=$S:" '#{session_created}')
+  if [ -n "$created" ]; then
     url=$(link)
     if [ ! -f "$F" ]; then st=running pid=$(panes | head -1); fi
     if [ "$st" = running ]; then
-      if ! kill -0 "$pid" 2>/dev/null; then st=restarting why='claude just exited'
+      if ! kill -0 "$pid" 2>/dev/null; then st=restarting why='claude just exited' pid=
       elif [ -z "$url" ]; then st=starting why='no session link on screen'; fi
     fi
     # A link left on screen by a claude that is gone leads nowhere.
@@ -374,7 +375,7 @@ while [ "$(now)" -lt "$end" ] && has "$S"; do
     running) if [ -n "$(link)" ] && kill -0 "$(get pid)" 2>/dev/null; then up=1; break; fi ;;
     failed | gave-up) break ;;
   esac
-  sleep 0.5
+  sleep 0.2
 done
 if [ -z "$up" ]; then
   why=$(get reason)

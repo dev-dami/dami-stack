@@ -171,46 +171,42 @@ test('an idle one stops and says why', { skip }, async () => {
   assert.match(s.reason, /^idle for \d+ s, the limit is 3 s$/);
 });
 
-test('a running tool, a changing worktree transcript, or idle_hours 0 keeps it up', { skip }, async (t) => {
+test('a tool, a changing transcript, a session it cannot judge, or idle_hours 0 keeps it up', { skip }, async (t) => {
+  // The transcript folder of a session that works outside the repo.
+  const elsewhere = (name) => {
+    const r = repo('elsewhere');
+    const where = path.join(tmp, 'far', name);
+    fs.mkdirSync(where, { recursive: true });
+    fs.writeFileSync(path.join(r.dir, 'where'), where);
+    return { ...r, folder: path.join(projects, where.replace(/[^a-zA-Z0-9]/g, '-')) };
+  };
   const tool = repo('tool');
   const chat = repo('ok');
   const never = repo('ok');
-  const folder = path.join(projects, `${chat.dir.replace(/[^a-zA-Z0-9]/g, '-')}--claude-worktrees-x`);
-  fs.mkdirSync(folder, { recursive: true });
+  const far = elsewhere('busy.tree');
+  const lost = elsewhere('lost.tree');
+  const worktree = path.join(projects, `${chat.dir.replace(/[^a-zA-Z0-9]/g, '-')}--claude-worktrees-x`);
+  const files = [worktree, far.folder].map((d) => { fs.mkdirSync(d); return path.join(d, 's.jsonl'); });
   // Its own process: spawnSync blocks timers in this one.
-  const touch = spawn('bash', ['-c', 'while :; do echo "{}" > "$0"; sleep 0.5; done', path.join(folder, 's.jsonl')], { stdio: 'ignore' });
+  const touch = spawn('bash', ['-c', 'while :; do touch "$@"; sleep 0.5; done', 'touch', ...files], { stdio: 'ignore' });
   t.after(() => touch.kill());
-  tool.rc('start', { idle_hours: 3 * HOUR });
-  chat.rc('start', { idle_hours: 3 * HOUR });
+  for (const r of [tool, chat, far, lost]) r.rc('start', { idle_hours: 3 * HOUR });
   never.rc('start', { idle_hours: 0 });
-  await new Promise((done) => { setTimeout(done, 8000); });
+  await new Promise((done) => { setTimeout(done, 5000); });
+
   const busy = tool.rc('status');
   assert.strictEqual(busy.idle_seconds, 0);
   assert.match(busy.output, /counts as active because of running process \d+ \(bash\)/);
-  for (const r of [tool, chat, never]) assert.strictEqual(r.rc('stop').reason, 'stopped by request');
-});
-
-test('a session elsewhere counts as active until its transcripts are found and idle', { skip }, async () => {
-  const { dir, rc } = repo('elsewhere');
-  const where = path.join(tmp, 'far', 'work.tree');
-  fs.mkdirSync(where, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'where'), where);
-  rc('start', { idle_hours: 3 * HOUR });
-  await new Promise((done) => { setTimeout(done, 6000); });
-  const unsure = rc('status');
+  const unsure = lost.rc('status');
   assert.strictEqual(unsure.state, 'running');
   assert.strictEqual(unsure.idle_seconds, null);
   assert.match(unsure.kept_up_by, /^session process \d+, whose transcripts were not found$/);
+  for (const r of [tool, chat, far, never]) assert.strictEqual(r.rc('stop').reason, 'stopped by request');
 
-  // Found and changing: active. Found and quiet: idle.
-  const folder = path.join(projects, where.replace(/[^a-zA-Z0-9]/g, '-'));
-  fs.mkdirSync(folder);
-  const touch = spawnSync('bash', ['-c', 'for i in 1 2 3 4 5 6 7 8 9 10; do echo "{}" > "$0"; sleep 0.5; done', path.join(folder, 's.jsonl')]);
-  assert.strictEqual(touch.status, 0);
-  const active = rc('status');
-  assert.strictEqual(active.state, 'running');
-  assert.strictEqual(active.kept_up_by, undefined);
-  const s = await until(() => { const r = rc('status'); return r.state === 'stopped' && r; }, 'idle stop');
+  // Once its transcripts are found and quiet, it is idle.
+  fs.mkdirSync(lost.folder);
+  fs.writeFileSync(path.join(lost.folder, 's.jsonl'), '{}');
+  const s = await until(() => { const r = lost.rc('status'); return r.state === 'stopped' && r; }, 'idle stop');
   assert.match(s.reason, /^idle for/);
 });
 
