@@ -409,17 +409,36 @@ function host() {
     console.log('');
     return 0;
   }
-  if (sub === 'rc') {
-    const { handlers } = require('../mcp/tools');
-    const { hubDir } = require('../mcp/store');
-    const cwd = process.cwd();
-    const r = handlers.team_host({ cwd, dir: hubDir(cwd) }, { action: 'remote_control', name, control: extra || 'status' });
-    console.log(`  ${bold(`Remote Control on ${name}`)} ${dim(r.session)}\n`);
-    r.output.split('\n').forEach((line) => console.log(`    ${line}`));
-    console.log('');
-    return 0;
-  }
+  if (sub === 'rc') return remoteControl({ name, control: extra });
   throw new Error(`Unknown: damistack host ${sub}. Try add, remove, list or rc.`);
+}
+
+function remoteControl(args) {
+  const { handlers } = require('../mcp/tools');
+  const { hubDir } = require('../mcp/store');
+  const cwd = process.cwd();
+  const r = handlers.team_host({ cwd, dir: hubDir(cwd) }, { action: 'remote_control', ...args });
+  console.log(`  ${bold(`Remote Control on ${r.host === 'local' ? 'this machine' : r.host}`)} ${dim(r.session)}\n`);
+  r.output.split('\n').forEach((line) => console.log(`    ${line}`));
+  console.log('');
+  return 0;
+}
+
+// damistack rc [control] [host] [--idle-hours N] [--capacity N] [--trust]
+function rc() {
+  banner();
+  const words = [];
+  const args = {};
+  const rest = process.argv.slice(3);
+  while (rest.length) {
+    const word = rest.shift();
+    const flag = { '--idle-hours': 'idle_hours', '--capacity': 'capacity' }[word];
+    if (flag) args[flag] = Number(rest.shift() || NaN);
+    else if (word === '--trust') args.trust = true;
+    else if (word.startsWith('-') || words.length === 2) throw new Error(`Unknown: ${word}. Use damistack rc [start|status|stop|restart] [host] [--idle-hours N] [--capacity N] [--trust].`);
+    else words.push(word);
+  }
+  return remoteControl({ control: words[0], name: words[1], ...args });
 }
 
 // True when dest already resolves to target. A broken link can't be shown to be ours, so it isn't.
@@ -486,8 +505,11 @@ function help() {
                            Show the Claude Code allowlist for unattended work; --apply adds it to ~/.claude/settings.json
     damistack connect [name]              Walk through connecting a VPS: Tailscale, key, Claude Code
     damistack host add <name> [ssh]       Let the hub run agents on a remote machine
-    damistack host rc <name> [start|status|stop]
-                           Claude Remote Control on that machine, for this repo
+    damistack rc [start|status|stop|restart] [host] [--idle-hours N] [--capacity N] [--trust]
+                           Claude Remote Control for this repo, on this machine or a host.
+                           --trust accepts Claude Code's trust question for this folder
+    damistack host rc <name> [start|status|stop|restart]
+                           The same, host first
     damistack clean [--apply] [--hours N]
                            List finished hub and .claude worktrees that are safe to remove (dry run); --apply removes them and trims rebuildable folders from kept trees. Branches stay unless merged. Needs 24 h idle by default
     damistack help         Show this help
@@ -532,6 +554,7 @@ const commands = {
   permissions,
   team,
   host,
+  rc,
   wait,
   clean,
   connect: () => require('./connect').connect(process.argv.slice(3)),

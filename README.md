@@ -106,7 +106,7 @@ The dami hub is a small MCP server, plain Node with no dependencies, that lets t
 | Tool | What it does |
 | --- | --- |
 | `team_ask` | Starts another agent (Claude Code, Codex, OpenCode or Mistral Vibe) headless with a message, and returns its reply. Read or write mode, optionally on its own git worktree, here or on a remote host |
-| `team_host` | Remote machines for `team_ask`, and Claude Remote Control on them |
+| `team_host` | Remote machines for `team_ask`, and Claude Remote Control on them or on this machine |
 | `team_run` | Checks a run, reads its reply, or stops it |
 | `team_send`, `team_inbox` | Messages between agents that are already running. Replies from runs land in the inbox too |
 | `team_roster` | Who is connected, which agents can be started, what is running |
@@ -146,7 +146,25 @@ Remote Control on the host lets you drive sessions there from claude.ai/code or 
 damistack host rc vps start
 ```
 
-It runs in tmux on the host, in this repo's copy there, and starts each session on its own worktree. `status` and `stop` do what they say. Agents can do the same with `team_host`.
+It runs in tmux on the host, in this repo's copy there, and starts each session on its own worktree. Leave the host out to run it on this machine, in the folder you are in:
+
+```bash
+damistack rc start            # this machine
+damistack rc status
+damistack rc restart vps      # a host
+```
+
+| What | How it behaves |
+|---|---|
+| `start` | Waits up to 40 seconds and prints the link. If it can't connect, it says why and leaves nothing running |
+| Trust | On a host, dami accepts Claude Code's trust question, since the folder is its own copy of your repo. On this machine a folder you haven't trusted yet makes `start` fail at once: add `--trust`, or run `claude` there once and accept |
+| Drops | When claude exits, for example after 10 minutes without network, it is started again once the network is back. After 5 exits within 10 minutes it gives up, and `status` says so |
+| Idle | Stops after 24 hours in which no transcript for this folder or its sessions changed and no session ran a tool. What it can't judge counts as active: a session whose transcripts it can't find, or a server that started over a minute after its session. `status` names what keeps it up. Set `--idle-hours N`, or 0 to turn it off |
+| Sessions | At most 4 at once. Set `--capacity N` |
+| `stop` | Ends every process in that one tmux session, and nothing else. A session dami didn't start is left alone |
+| `status` | State, link, uptime, idle time, restarts and last exit, plus a read-only list of other Remote Control processes on that machine, without their arguments |
+
+Agents can do the same with `team_host`.
 
 The hub keeps state per repo in `~/.dami/hub`, shared by every worktree. Runs keep going if the agent that asked exits, and the reply waits in its inbox. Two brakes stop agents from starting each other in a loop: at most 3 runs at once, and 24 in ten minutes. A headless agent can't ask you anything, so it reports what it needs instead. `damistack team` shows the current agents, runs, board and claimed files. Isolated runs get a worktree under `~/.dami/hub/<repo>/worktrees`; once an hour the hub removes its own finished, clean, idle trees (branches stay unless already merged), and `DAMI_KEEP_TREES=1` turns that off. `damistack clean` lists every such tree and `.claude/worktrees` as a dry run, and `--apply` removes them. Any doubt keeps a tree: edits hidden from `git status`, a commit only its reflog has, a mount, a nested git repo, secrets or databases, a process using it, or a process of yours it can't check. Without root, it can't see whether another user's process is using a tree. Other files put by hand into rebuildable folders such as `node_modules`, or `dist` beside a tracked `package.json`, are treated as build output and deleted.
 
@@ -313,8 +331,11 @@ damistack mcp          Print hub settings for any other MCP client
 damistack permissions [--apply]   Show the allowlist for unattended work; --apply adds it to ~/.claude/settings.json
 damistack connect [name]              Walk through connecting a VPS: Tailscale, key, Claude Code
 damistack host add <name> [ssh]       Let the hub run agents on a remote machine
-damistack host rc <name> [start|status|stop]
-                       Claude Remote Control on that machine, for this repo
+damistack rc [start|status|stop|restart] [host] [--idle-hours N] [--capacity N] [--trust]
+                       Claude Remote Control for this repo, on this machine or a host.
+                       --trust accepts Claude Code's trust question for this folder
+damistack host rc <name> [start|status|stop|restart]
+                       The same, host first
 damistack help         Show this help
 damistack --version    Show the version
 ```

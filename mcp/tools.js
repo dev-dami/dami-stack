@@ -6,6 +6,7 @@ const path = require('path');
 const { KINDS, which } = require('./agents');
 const cleanup = require('./cleanup');
 const hosts = require('./hosts');
+const remote = require('./remote-control');
 const { nextId, teamId, withState } = require('./store');
 
 const STACK = path.resolve(__dirname, '..');
@@ -58,12 +59,15 @@ const definitions = [
   },
   {
     name: 'team_host',
-    description: 'Remote machines for team_ask. list, add {name, ssh}, remove {name}, and remote_control {name, control: start|status|stop} to run Claude Remote Control there on this repo. Adding a host or starting Remote Control needs the user\'s OK unless prefs grant G6 or autopilot.',
+    description: 'Remote machines for team_ask. list, add {name, ssh}, remove {name}, and remote_control {name, control: start|status|stop|restart} to run Claude Remote Control on this repo: on that host, or on this machine when name is left out or local. It restarts claude after a drop and stops itself when idle. Adding a host or starting Remote Control needs the user\'s OK unless prefs grant G6 or autopilot.',
     inputSchema: schema({
       action: { type: 'string', enum: ['list', 'add', 'remove', 'remote_control'] },
       name: str,
       ssh: { type: 'string', description: 'ssh alias or user@address. Default: the name.' },
-      control: { type: 'string', enum: ['start', 'status', 'stop'] },
+      control: { type: 'string', enum: remote.CONTROLS },
+      idle_hours: { type: 'number', description: 'Stop Remote Control after this many idle hours. Default 24, 0 never.' },
+      trust: { type: 'boolean', description: 'Accept Claude Code\'s trust question for this folder on this machine. Only on the user\'s word.' },
+      capacity: { type: 'number', description: 'Most Remote Control sessions at once. Default 4.' },
     }, ['action']),
   },
   {
@@ -184,14 +188,22 @@ function teamHost({ cwd }, args) {
   if (args.action === 'list') {
     return { hosts: Object.entries(hosts.readHosts()).map(([name, h]) => ({ name, ssh: h.ssh, root: h.root, kinds: h.kinds })) };
   }
+  if (args.action === 'remote_control') return remoteControl(cwd, args);
   if (!args.name) throw new Error(`${args.action} needs a name.`);
   if (args.action === 'add') return hosts.addHost(args.name, args.ssh);
   if (args.action === 'remove') return hosts.removeHost(args.name);
-  const host = hosts.getHost(args.name);
-  const control = args.control || 'status';
+  throw new Error(`Unknown action ${args.action}.`);
+}
+
+function remoteControl(cwd, { name, control = 'status', capacity, idle_hours, trust }) {
+  const options = { control, cwd, capacity, idle_hours, trust };
+  // A host someone named local is still that host.
+  if (!name || (name === 'local' && !Object.hasOwn(hosts.readHosts(), name))) return remote.remoteControl(null, options);
+  const host = hosts.getHost(name);
+  remote.checkOptions(options);
   const repo = hosts.repoName(cwd, teamId(cwd));
-  const sha = control === 'start' ? hosts.pushUp(host, cwd, repo, 'dami/remote-control') : null;
-  return hosts.remoteControl(host, { action: control, repo, sha, name: `${path.basename(path.resolve(cwd))} on ${host.name}` });
+  const sha = ['start', 'restart'].includes(control) ? hosts.pushUp(host, cwd, repo, 'dami/remote-control') : null;
+  return remote.remoteControl(host, { ...options, repo, sha });
 }
 
 // A full /tmp drops tool output silently, which reads as a test failure, so disk counts too.
