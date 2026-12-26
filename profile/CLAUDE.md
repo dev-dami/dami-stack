@@ -11,7 +11,7 @@ These rules come from 30 days of my traces (Nov 2026) and a 72-run worker benchm
 - On agent branches commit each working step, at least every 10 minutes.
 - Fix known in-scope issues instead of listing them. Before saying a tool can't do something, check its `--help` or docs.
 - When I ask for sub-agents, you orchestrate: delegate each part, don't do it by hand.
-- Context stays at 1M.
+- Context stays at 1M. Don't suggest shrinking it.
 
 ## Visual work (my most common complaint)
 - Before building, state the message in one line and gather 3-5 strong real references.
