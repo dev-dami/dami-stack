@@ -39,7 +39,7 @@ menu() {
   [ "$(cat mode)" = menu-below ] && below='one more line'
   stty -echo -icanon
   while :; do
-    printf '\\033[H\\033[2J Folder: %s\\n\\n Trust this folder?\\n\\n' "$folder"
+    printf '\\033[H\\033[2J │ Security guide: x\\n │ Folder: %s\\n\\n Trust this folder?\\n\\n' "$folder"
     if [ $at = no ]; then printf ' ❯ No, cancel\\n   Yes, I trust this folder\\n'; else printf '   No, cancel\\n ❯ Yes, I trust this folder\\n'; fi
     printf '\\n enter to confirm · esc to cancel\\n%s\\n' "$below"
     IFS= read -rsn1 key
@@ -154,7 +154,7 @@ test('the trust menu is answered only with consent, for this folder, and with th
   const other = repo('menu');
   fs.writeFileSync(path.join(other.dir, 'shown'), `${other.dir}-else`);
   const wrapped = repo('menu');
-  fs.writeFileSync(path.join(wrapped.dir, 'shown'), `${wrapped.dir.slice(0, -3)}\n ${wrapped.dir.slice(-3)}`);
+  fs.writeFileSync(path.join(wrapped.dir, 'shown'), `${wrapped.dir.slice(0, -3)}\n │ ${wrapped.dir.slice(-3)}`);
   for (const r of [other, wrapped, repo('menu-below')]) {
     assert.throws(() => r.rc('start', { trust: true }), /could not be matched/);
     assert.deepStrictEqual(r.read('typed'), []);

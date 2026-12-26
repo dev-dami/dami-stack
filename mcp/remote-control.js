@@ -58,6 +58,8 @@ trust_question() {
       for (i = NR - 2; i <= NR; i++) if (l[i] ~ /^Trust .*\\? \\[y\\/N\\]$/) { print "yn"; exit }
       for (q = NR; q > 0 && l[q] != "Trust this folder?"; q--);
       if (!q || NR - q > 8) exit
+      # Claude Code 2.1 draws a bar in front of this line.
+      sub(/^│ */, "", l[q - 1])
       no = "No, cancel"; yes = "Yes, I trust this folder"; at = "other"
       if (NR == q + 3 && l[NR] ~ /^enter to confirm/ && l[q - 1] == "Folder: " ENVIRON["R"]) {
         if (l[q + 1] == "❯ " no && l[q + 2] == yes) at = "no"
