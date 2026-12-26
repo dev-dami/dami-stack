@@ -6,6 +6,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const { runAlive } = require('../bin/team-state');
+
 const FINAL = ['done', 'failed', 'timed-out', 'stopped'];
 const REBUILDABLE = ['node_modules', 'target', 'dist', 'build', '.next', '.zig-cache', 'zig-out', '.turbo', '.cache', 'coverage', '__pycache__', '.venv'];
 const IN_PROGRESS = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'BISECT_LOG'];
@@ -50,6 +52,11 @@ function cwdInside(tree) {
     if (dir === tree || dir.startsWith(tree + path.sep)) return true;
   }
   return false;
+}
+
+function pidAlive(pid) {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
 }
 
 function lastActivity(gitDir, tree, run) {
@@ -109,8 +116,8 @@ function inspectTree(treePath, opts) {
 
   // Its hub run.
   if (opts.run) {
-    if (opts.run.status === 'running') return k('run still running');
-    if (!FINAL.includes(opts.run.status)) return k(`run is ${opts.run.status}`);
+    if (opts.run.status === 'running' && (runAlive(opts.run, now) || pidAlive(opts.run.pid))) return k('run still running');
+    if (opts.run.status !== 'running' && !FINAL.includes(opts.run.status)) return k(`run is ${opts.run.status}`);
   }
 
   // Work in it.
@@ -122,6 +129,7 @@ function inspectTree(treePath, opts) {
     if (!line.startsWith('!! ')) return k('uncommitted changes');
     const base = path.basename(rel);
     if (rel.endsWith('/') && REBUILDABLE.includes(base)) rebuild.push(rel.replace(/\/$/, ''));
+    else if (!rel.endsWith('/') && (base === 'next-env.d.ts' || base.endsWith('.tsbuildinfo'))) continue;
     else return k(`ignored file kept: ${rel}`);
   }
   for (const f of IN_PROGRESS) {

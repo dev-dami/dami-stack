@@ -73,7 +73,7 @@ test('keep: a subfolder of a worktree is not a worktree root', () => {
 
 test('keep: run still running, or in an unknown state', () => {
   const t = tree(repo());
-  keeps(t, /still running/, { run: { status: 'running' } });
+  keeps(t, /still running/, { run: { status: 'running', started: Date.now() } });
   keeps(t, /run is weird/, { run: { status: 'weird' } });
   for (const status of ['done', 'failed', 'timed-out', 'stopped']) assert.strictEqual(ok(t, { run: { status } }).remove, true, status);
 });
@@ -116,6 +116,34 @@ test('keep: an ignored .env or data file, but rebuildable folders do not count',
   const info = ok(c);
   assert.strictEqual(info.remove, true);
   assert.deepStrictEqual(info.rebuild, ['node_modules']);
+});
+
+test('ignored next-env.d.ts and *.tsbuildinfo do not keep a tree, but .env beside them does; tracked ones are judged as before', () => {
+  const r = repo();
+  fs.appendFileSync(path.join(r, '.gitignore'), 'next-env.d.ts\n*.tsbuildinfo\n');
+  git(r, 'commit', '-q', '-am', 'ignore');
+  const a = tree(r);
+  fs.writeFileSync(path.join(a, 'next-env.d.ts'), 'x');
+  fs.writeFileSync(path.join(a, 'app.tsbuildinfo'), 'x');
+  backdate(r, a);
+  assert.strictEqual(ok(a).remove, true);
+  fs.writeFileSync(path.join(a, '.env'), 'S=1');
+  backdate(r, a);
+  keeps(a, /ignored file kept: \.env/);
+  const b = tree(r);
+  fs.writeFileSync(path.join(b, 'x.tsbuildinfo.bak'), 'x');
+  backdate(r, b);
+  keeps(b, /uncommitted/); // Not ignored, so judged as untracked.
+});
+
+test('a running run counts as final only when runAlive says dead and its pid is dead', () => {
+  const t = tree(repo());
+  const past = Date.now() - 72 * 3600000;
+  const dead = { status: 'running', started: past, timeoutMinutes: 15 };
+  assert.strictEqual(ok(t, { run: dead }).remove, true);
+  assert.strictEqual(ok(t, { run: { ...dead, pid: 2 ** 22 + 12345 } }).remove, true);
+  keeps(t, /still running/, { run: { ...dead, pid: process.pid } });
+  keeps(t, /still running/, { run: { status: 'running', started: Date.now(), timeoutMinutes: 15 } });
 });
 
 test('keep: merge, cherry-pick and rebase in progress', () => {
@@ -246,7 +274,7 @@ function hubWith(statuses) {
   const hub = path.join(process.env.DAMI_HUB_DIR, `h${n += 1}`);
   fs.mkdirSync(path.join(hub, 'worktrees'), { recursive: true });
   const runs = {};
-  for (const [id, status] of Object.entries(statuses)) runs[id] = { status, started: 1, ended: 2 };
+  for (const [id, status] of Object.entries(statuses)) runs[id] = { status, started: status === 'running' ? Date.now() : 1, ended: 2 };
   fs.writeFileSync(path.join(hub, 'state.json'), JSON.stringify({ runs }));
   return hub;
 }
