@@ -124,3 +124,8 @@ test('the usual commit-message heredoc inside $( ) stays data', () => {
   assert.strictEqual(run({ command: "git commit -m \"$(cat <<'EOF'\nuntil done, sleep 600; don't wait\nEOF\n)\"" }).status, 0);
   assert.strictEqual(run({ command: 'echo "a & b" & sleep 1' }).status, 0);
 });
+
+test('the refusal suggests 200 s chunks, clear of the 4 minute rule', () => {
+  assert.match(run({ command: 'sleep 300' }).stderr, /timeout 200 sh -c/);
+  assert.strictEqual(run({ command: 'timeout 240 sleep 600' }).status, 0);
+});

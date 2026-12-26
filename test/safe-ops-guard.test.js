@@ -157,3 +157,58 @@ test('bad input and DAMI_SAFE_OPS=0 never block', () => {
   assert.strictEqual(run('mkdir -p /etc/pelican', { DAMI_SAFE_OPS: '0' }).status, 0);
   assert.strictEqual(spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: 'Read', tool_input: { command: 'pkill -f x' } }) }).status, 0);
 });
+
+const each = (status, commands, env) => { for (const command of commands) assert.strictEqual(run(command, env).status, status, command); };
+
+test('pgrep -f that only lists passes', () => each(0, [
+  'pgrep -af "cycle.sh|Xvfb" | head', 'tail -n 5 log; pgrep -f "run_all.py" | head', 'pgrep -f x', 'pgrep -af x 2>/dev/null',
+  'pgrep -af x | grep -v grep | wc -l', 'pgrep -f x | xargs -r ps -o pid,etime -p', "pgrep -af x | awk '{print $1}'",
+  'ps -o pid,etime -p "$(pgrep -f x | head -1)"', 'P=$(pgrep -f x); echo "$P"', 'npm test; pgrep -af node',
+  "timeout 10 sh -c 'pgrep -af x | head'", 'for p in $(pgrep -f x); do ps -p $p; done', 'pgrep -f x; kill -0 123',
+  'ls skills; pgrep -af x',
+]));
+
+test('pgrep -f whose output reaches a kill, or might, is refused', () => each(2, [
+  'kill $(pgrep -f x)', 'kill `pgrep -f x`', 'pgrep -f x | xargs kill', 'P=$(pgrep -f x); kill $P', 'pgrep -f x > pids; kill $(cat pids)',
+  'pgrep -f x | xargs -r /bin/kill -9', 'pgrep -f x | while read p; do kill $p; done', 'for p in $(pgrep -f x); do kill -9 $p; done',
+  'pgrep -f x | xargs -I{} sh -c "kill {}"', "sh -c 'kill $(pgrep -f x)'", "eval 'pgrep -f x' | xargs kill",
+  "P=$(pgrep -f x); python3 -c 'import os; os.kill(int(\"1\"), 9)'", 'P=$(pgrep -f x); k"il"l $P', 'kill -0 $(pgrep -f x) && kill $(pgrep -f x)',
+  // The consumer is unknown, so it might kill.
+  'pgrep -f x | ./stop.sh', 'pgrep -f x | xargs ./stop.sh', 'P=$(pgrep -f x); ./stop.sh $P', './stop.sh $(pgrep -f x)',
+  'pgrep -f x > pids; ./stop.sh', 'pgrep -f x | head -1 > pids; ./stop.sh', 'pgrep -f x | tee pids; ./stop.sh', 'pgrep -f x |& ./stop.sh',
+  '{ pgrep -f x; } | ./stop.sh', '(pgrep -f x; echo) | ./stop.sh', 'if true; then pgrep -f x; fi > pids; ./stop.sh',
+  "sh -c 'pgrep -f x' | ./stop.sh", "sh -c 'pgrep -f x > pids'; ./stop.sh", "eval 'pgrep -f x' | ./stop.sh",
+  'P=$(pgrep -f x); echo $(./stop.sh $P)', './stop.sh < <(pgrep -f x)', 'pgrep -f x > >(./stop.sh)', 'f() { pgrep -f x; }; f | ./stop.sh',
+  "bash <<'EOF' | ./stop.sh\npgrep -f x\nEOF", "pgrep -f x | awk '{system(\"./stop.sh \" $1)}'", 'exec > pids; pgrep -f x; ./stop.sh',
+]));
+
+test('pkill -f and killall stay refused', () => each(2, ['pkill -f x', 'pkill -9 -f "[x]yz"', 'killall node', 'pgrep -f x; pkill -f x', "sh -c 'killall node'"]));
+
+test('a pgrep -f wait loop gets its own message, about the loop', () => {
+  for (const command of [
+    "timeout 230 sh -c 'while pgrep -f X; do sleep 5; done'", 'while pgrep -f "run_all.py" >/dev/null; do sleep 5; done', 'until ! pgrep -f x; do sleep 5; done',
+    'while [ -n "$(pgrep -f x)" ]; do sleep 5; done', 'for i in $(seq 20); do pgrep -f x || break; sleep 5; done', 'while true; do pgrep -f x || break; sleep 5; done',
+    'while true; do echo done; pgrep -f x || break; done',
+    // Bracketed, yet something in the call still matches the pattern.
+    'tail run_all.log; while pgrep -f "[r]un_all"; do sleep 5; done', 'while pgrep -f "[r]un|foo"; do sleep 5; done', 'while pgrep -f "[c]laude"; do sleep 5; done',
+    'while pgrep -f "$P"; do sleep 5; done', 'while pgrep -f "[x]yz" || pgrep -f abc; do sleep 5; done',
+  ]) {
+    const r = run(command);
+    assert.strictEqual(r.status, 2, command);
+    assert.match(r.stderr, /never ends.*kill -0 <pid>.*\[x\]yz/s, command);
+  }
+  assert.doesNotMatch(run('while pgrep -f x; do kill 5; done').stderr, /never ends/);
+});
+
+test('a loop on a bracketed pattern that cannot match itself passes', () => {
+  each(0, [
+    "timeout 200 sh -c 'while pgrep -f \"[r]un_all.py\" >/dev/null; do sleep 5; done'", 'while pgrep -f [x]yz; do sleep 5; done',
+    'while [ -n "$(pgrep -f \'[x]yz\')" ]; do sleep 5; done',
+  ]);
+  each(2, ['while pgrep -f "[x]yz"; do sleep 5; done; kill $(pgrep -f "[x]yz")', 'while pgrep -f "[x]yz" > pids; do ./stop.sh; done']);
+});
+
+test('kill -0 and kill -l are probes; a real kill beside them is judged as before', () => {
+  each(0, ['kill -0 123 && npm test', 'kill -0 $PID 2>/dev/null; tail -n 5 log', 'kill -l | head', 'kill 1; kill -0 1', 'kill -0 1 && kill 1; echo ok']);
+  each(2, ['kill -0 1 && kill 1; npm test', 'kill 1; kill -0 1 && npm test', 'kill -9 1; npm test', 'kill -s 0 1; npm test', 'kill -01 1; npm test']);
+});

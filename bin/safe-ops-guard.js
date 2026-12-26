@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Plugin PreToolUse hook on Bash: refuse the host-damaging calls agents keep making.
-// pkill -f and pgrep -f match the agent's own shell and kill it (exit 144) [observed];
+// pkill -f and pgrep -f match the agent's own shell and kill it (exit 144) [observed], so a
+// pgrep -f may only list;
 // IS_SANDBOX skips Claude Code's root check, which the classifier reads as undermining
 // oversight [observed]; a checker wrote /chk and /webci.log at the filesystem root [observed].
 // Exit 2 refuses the call and shows stderr to the agent. Anything unexpected exits 0, and
@@ -8,10 +9,11 @@
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { blankData, dropHeredocs, pieces, substitutions } = require('./wait-guard');
+const { blankData, dropHeredocs, pieces, split, substitutions } = require('./wait-guard');
 
 const SEE = ' See safe-ops.md in the skill house-rules.';
-const MATCH_SELF = `pkill -f, pgrep -f and killall match your own shell. Kill only PIDs you recorded at launch (\`cmd & echo $! > "$TMPDIR/pids"\`), or \`kill -- -$PGID\`.${SEE}`;
+const MATCH_SELF = `pkill -f, pgrep -f and killall match your own shell. pgrep -f may only list: nothing in the call may kill or pass its output to an unknown command. Kill only PIDs you recorded at launch (\`cmd & echo $! > "$TMPDIR/pids"\`), or \`kill -- -$PGID\`.${SEE}`;
+const LOOP_SELF = `pgrep -f in a loop matches the loop's own shell, so the wait never ends. Wait on a PID (\`while kill -0 <pid> 2>/dev/null; do sleep 5; done\`), or write the pattern as \`[x]yz\`, which does not match itself.${SEE}`;
 const ROOT_CHECK = `Never get around the root or permission check. Run as a non-root user, or in a container: \`podman run --rm -v "$PWD":/w -w /w <image> <cmd>\`.${SEE}`;
 const KILL_ALONE = `Kill in its own call; only echo, printf, sleep, wait, true, : or another kill may follow it.${SEE}`;
 const HOST_PATH = (p, word) => `${word === p ? p : `${word} (${p})`} is a host-global path. Write only inside your tree, $TMPDIR (\`mktemp -d\`) or the scratchpad.${/\$\{?TMPDIR\b/.test(word) && !process.env.TMPDIR ? ' $TMPDIR is unset here, so it expands to nothing: set it first (`export TMPDIR=$(mktemp -d)`).' : ''}${SEE}`;
@@ -26,7 +28,7 @@ const WRAPPERS = new Map([
 ]);
 const SHELLS = /^(?:ba|z|da|k)?sh$/;
 // A kill may be followed only by these: nothing that does work after it.
-const AFTER_KILL = new Set(['', 'echo', 'printf', 'sleep', 'true', ':', 'wait', 'kill', '}', ')', 'done', 'fi', 'esac']);
+const AFTER_KILL = new Set(['', 'echo', 'printf', 'sleep', 'true', ':', 'wait', 'kill', 'kill-probe', '}', ')', 'done', 'fi', 'esac']);
 const DEVICES = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/;
 const VAR = /\$\{(\w+)\}|\$(\w+)/g;
 
@@ -185,17 +187,110 @@ function moved(name, args) {
   return [...(dest ? [dest] : []), ...(name === 'mv' ? rest : [])];
 }
 
+const PGREP_F = /\bpgrep\s+(?:-\w+\s+)*-\w*f\b/;
+// Any mention of a kill, once quotes, backslashes and the probes kill -0 and kill -l are gone.
+// It reads data too: a pgrep -f beside the word is unclear, so it is refused.
+const KILL_WORD = /(?<![a-z])(?:p|x|sig|task|ts)?kill/i;
+const mentionsKill = (raw) => KILL_WORD.test(raw.replace(/\bkill\s+-[0l](?=[\s;|&)]|$)/g, '').replace(/['"\\]/g, ''));
+// Commands that only show what they are given, so pgrep output may reach them.
+const SHOWS = new Set(['cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'wc', 'cut', 'tr', 'nl', 'column', 'echo', 'printf', 'ps', 'ls', 'test', '[', '[[']);
+// The rest of what may share a call with captured pgrep output: nothing that takes an action.
+const INERT = new Set(['', 'pgrep', 'true', 'false', ':', 'sleep', 'date', 'for', 'break', 'continue', 'exit', '}', ')', 'done', 'fi']);
+// A group or loop whose output is piped or redirected, or exec moving the whole call's output.
+const GROUP_OUT = /(?:[})]|\b(?:done|fi|esac))\s*(?:[\d&]*>|\|(?!\|))|\bexec\s+[\d&]*>/;
+
+// One piece as { text, list, name }, seen past keywords such as `if`, `do` and `!`.
+function simple(raw) {
+  const text = raw.replace(/^\s*(?:(?:if|then|elif|else|do|while|until)\s+|[!{(]\s*)+/, '');
+  const list = words(text);
+  return { text, list, name: base((list[head(list)] || { text: '' }).text) };
+}
+
+// True when the command only shows its input. awk and xargs pass when they run nothing else.
+function shows({ text, name }) {
+  if (name === 'awk') return !/system|getline|[|>]|\s-f/.test(text);
+  if (name === 'xargs') return /^\s*xargs\s+(?:-r\s+|-n\s*\d+\s+)*(?:ps|echo)\s/.test(text);
+  return SHOWS.has(name);
+}
+
+// True when every command in the text, substitutions included, only shows or does nothing.
+const harmless = (command) => split(command).every((piece) => { const c = simple(piece.text); return shows(c) || INERT.has(c.name); })
+  && substitutions(blankData(command)).every((sub) => harmless(inner(sub)));
+
+const inner = (sub) => (sub.startsWith('`') ? sub.slice(1, -1) : sub.slice(2, -1));
+
+// True when pgrep -f output leaves the screen: into a variable, a file, or a command that may
+// act on it. A piece holding pgrep -f is fine when it prints (pgrep itself, a shell -c judged
+// on its own, or a command that shows a substitution) and its pipe only shows.
+function captured(command, code) {
+  const list = split(command).map((piece) => ({ ...simple(piece.text), sep: piece.sep, holds: PGREP_F.test(blankData(piece.text)) }));
+  if (GROUP_OUT.test(code) || (code.includes('<<') && list.some((c) => SHELLS.test(c.name)))) return true;
+  const toFile = (c) => c.list.some((w) => w.redirect && !DEVICES.test(w.text));
+  return list.some((c, k) => {
+    if (!c.holds) return false;
+    if (toFile(c) || !(c.name === 'pgrep' || SHELLS.test(c.name) || shows(c))) return true;
+    for (let j = k; list[j].sep === '|'; j += 1) if (!list[j + 1] || !shows(list[j + 1]) || toFile(list[j + 1])) return true;
+    return false;
+  });
+}
+
+// True when a pgrep -f sits in a while or until condition, or in any loop body.
+function inLoop(code) {
+  let conditions = 0;
+  let bodies = 0;
+  for (const m of code.matchAll(/(?<=(?:^|[;&|({\n'"`]|\b(?:do|then|else|if)\s)\s*)(?:while|until|do|done)\b|\bpgrep\s+(?:-\w+\s+)*-\w*f\b/g)) {
+    if (m[0] === 'while' || m[0] === 'until') conditions += 1;
+    else if (m[0] === 'do') { conditions = Math.max(0, conditions - 1); bodies += 1; }
+    else if (m[0] === 'done') bodies = Math.max(0, bodies - 1);
+    else if (conditions || bodies) return true;
+  }
+  return false;
+}
+
+// What else sits on the command line of the shell that runs a Bash call [observed].
+const SHELL_LINE = `/bin/bash -c source ${os.homedir()}/.claude/shell-snapshots/snapshot-bash-0-a.sh && eval '' < /dev/null && pwd -P >| /tmp/claude-0-cwd`;
+
+// True when every pgrep -f in the call has a literal bracketed pattern, [x]yz, that matches
+// nothing in the call. A pattern that can't be read here counts as matching itself.
+function cannotMatchSelf(raw) {
+  const line = `${SHELL_LINE} ${raw}`;
+  return raw.split(new RegExp(PGREP_F.source)).slice(1).every((rest) => {
+    const m = /^\s+(?:"([^"$`]+)"|'([^'$]+)'|([^\s"'$`\\;&|<>()]+))(?=\s*(?:[;|&)>\n'"`]|\d>|\]|$))/.exec(rest);
+    const pattern = m && (m[1] || m[2] || m[3]);
+    if (!pattern || !/\[\w\]/.test(pattern) || /\[[:.=]|\\\w/.test(pattern)) return false;
+    try { return !new RegExp(pattern, 'i').test(line); } catch { return false; }
+  });
+}
+
+// The reason to refuse the pgrep -f in this code, or ''. top is the whole call: a file or an
+// exported variable written inside sh -c is still there for a later command.
+function judgePgrep(command, code, top) {
+  // A process substitution, <(...) or >(...), hands output on unseen.
+  if (mentionsKill(top) || /[<>]\(/.test(code)) return MATCH_SELF;
+  if (inLoop(code) && !cannotMatchSelf(top)) return LOOP_SELF;
+  return captured(command, code) && !harmless(top) ? MATCH_SELF : '';
+}
+
 // Returns a reason to refuse, or '' to allow. Shell run through sh -c, eval or a command
 // substitution is judged the same way, a few levels deep.
-function judge(raw, cwd, depth) {
+function judge(raw, cwd, depth, top = raw) {
   if (depth > 4) return '';
   const command = dropHeredocs(raw);
   const code = blankData(command);
-  if (/\b(?:pkill|pgrep)\s+(?:-\w+\s+)*-\w*f\b|\bkillall\b/.test(code)) return MATCH_SELF;
+  if (/\bpkill\s+(?:-\w+\s+)*-\w*f\b|\bkillall\b/.test(code)) return MATCH_SELF;
+  if (PGREP_F.test(code)) {
+    const reason = judgePgrep(command, code, top);
+    if (reason) return reason;
+  }
   if (/\bIS_SANDBOX=|--dangerously-skip-permissions\b/.test(code)) return ROOT_CHECK;
 
   const parsed = pieces(command).map(words).filter((list) => list.length);
-  const names = parsed.map((list) => base((list[head(list)] || { text: '' }).text));
+  const names = parsed.map((list) => {
+    const at = head(list);
+    const name = base((list[at] || { text: '' }).text);
+    // kill -0 tests a PID and kill -l lists signals: neither ends anything.
+    return name === 'kill' && ['-0', '-l'].includes((list[at + 1] || { text: '' }).text) ? 'kill-probe' : name;
+  });
   // A kill may end a chain (`sleep 5 && kill $!`); only harmless commands may follow it.
   const firstKill = names.findIndex((n) => n === 'kill' || n === 'pkill');
   if (firstKill >= 0 && names.slice(firstKill + 1).some((n) => !AFTER_KILL.has(n))) return KILL_ALONE;
@@ -218,16 +313,18 @@ function judge(raw, cwd, depth) {
     if (SHELLS.test(name)) {
       const c = args.findIndex((w) => !w.quoted && /^-\w*c\w*$/.test(w.text));
       const script = c >= 0 && args.slice(c + 1).find((w) => w.quoted || !w.text.startsWith('-'));
-      const reason = script ? judge(script.text, cwd, depth + 1) : '';
+      const reason = script ? judge(script.text, cwd, depth + 1, top) : '';
       if (reason) return reason;
     }
     if (name === 'eval') {
-      const reason = judge(args.map((w) => w.text).join(' '), cwd, depth + 1);
+      const script = args.map((w) => w.text).join(' ');
+      // The outer call blanks quoted text, so it can't see where an eval's output goes.
+      const reason = PGREP_F.test(script) ? MATCH_SELF : judge(script, cwd, depth + 1, top);
       if (reason) return reason;
     }
   }
   for (const sub of substitutions(code)) {
-    const reason = judge(sub.startsWith('`') ? sub.slice(1, -1) : sub.slice(2, -1), cwd, depth + 1);
+    const reason = judge(inner(sub), cwd, depth + 1, top);
     if (reason) return reason;
   }
   return '';
