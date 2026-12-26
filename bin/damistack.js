@@ -505,15 +505,16 @@ function clean() {
   const apply = args.includes('--apply');
   const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', windowsHide: true });
   const repo = top.status === 0 ? top.stdout.trim() : null;
-  const mb = (b) => `${(b / 1048576).toFixed(0)} MB`.padStart(8);
+  const mb = (b, partial) => `${partial ? 'at least ' : ''}${(b / 1048576).toFixed(0)} MB`.padStart(partial ? 17 : 8);
   const out = run({ apply, hours, repo });
   console.log(`\n  ${bold(apply ? 'Cleaning worktrees' : 'Worktrees (dry run, nothing removed)')}\n`);
   if (!out.rows.length) console.log(`    ${dim('none found')}`);
   for (const { item, info, result } of out.rows) {
     const verdict = result ? (result.slimmed ? green('slimmed') : result.removed ? green('removed') : red(`failed: ${result.error}`)) : info.remove ? yellow('remove') : info.slim ? yellow('slim  ') : dim('keep  ');
-    console.log(`    ${mb(info.slim ? info.slimBytes : info.bytes)}  ${verdict}  ${tilde(item.tree)}  ${dim(`${item.source}: ${result && result.removed && result.branchDeleted ? `${info.reason}, branch deleted` : info.reason}`)}`);
+    console.log(`    ${mb(info.slim ? info.slimBytes : info.bytes, info.partial)}  ${verdict}  ${tilde(item.tree)}  ${dim(`${item.source}: ${result && result.removed && result.branchDeleted ? `${info.reason}, branch deleted` : info.reason}`)}`);
   }
-  console.log(`\n    ${out.rows.length} trees, ${mb(out.total).trim()} in total, ${mb(out.removable).trim()} removable, ${mb(out.slimmable).trim()} more in slim trees (rebuildable folders only; edits and branches stay)`);
+  const more = out.partial ? 'at least ' : '';
+  console.log(`\n    ${out.rows.length} trees, ${more}${mb(out.total).trim()} in total, ${more}${mb(out.removable).trim()} removable, ${more}${mb(out.slimmable).trim()} more in slim trees (rebuildable folders only; edits and branches stay)`);
   if (apply) console.log(`    freed ${mb(out.freed).trim()}`);
   else if (out.removable) console.log(`    ${dim('Run damistack clean --apply to remove them. Branches are kept.')}`);
   console.log('');
