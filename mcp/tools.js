@@ -65,6 +65,7 @@ const definitions = [
       ssh: { type: 'string', description: 'ssh alias or user@address. Default: the name.' },
       control: { type: 'string', enum: remote.CONTROLS },
       idle_hours: { type: 'number', description: 'Stop Remote Control after this many idle hours. Default 24, 0 never.' },
+      trust: { type: 'boolean', description: 'Accept Claude Code\'s trust question for this folder on this machine. Only on the user\'s word.' },
       capacity: { type: 'number', description: 'Most Remote Control sessions at once. Default 4.' },
     }, ['action']),
   },
@@ -186,8 +187,8 @@ function teamHost({ cwd }, args) {
   throw new Error(`Unknown action ${args.action}.`);
 }
 
-function remoteControl(cwd, { name, control = 'status', capacity, idle_hours }) {
-  const options = { control, cwd, capacity, idle_hours };
+function remoteControl(cwd, { name, control = 'status', capacity, idle_hours, trust }) {
+  const options = { control, cwd, capacity, idle_hours, trust };
   // A host someone named local is still that host.
   if (!name || (name === 'local' && !Object.hasOwn(hosts.readHosts(), name))) return remote.remoteControl(null, options);
   const host = hosts.getHost(name);

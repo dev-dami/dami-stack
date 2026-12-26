@@ -26,12 +26,32 @@ const bin = (name, text) => fs.writeFileSync(path.join(home, '.local', 'bin', na
 bin('claude', `#!/bin/bash
 [ "$1" = --print ] && while :; do sleep 0.2; done
 echo "$*" >> launches
+printf '%s|%s\\n' "$CLAUDE_CONFIG_DIR" "$DAMI_TEST_SECRET" >> env
 n=$(wc -l < launches)
 up() { echo "Connected ${LINK}"; }
 go() { until [ -e go ]; do sleep 0.1; done; }
 stay() { while :; do sleep 0.2; done; }
 listen() { while read -r line; do echo "$line" >> typed; done; stay; }
+# Claude Code's trust menu. Records each key, and the line Enter was pressed on.
+menu() {
+  local at=no key folder="$PWD" below=
+  [ -e shown ] && folder=$(cat shown)
+  [ "$(cat mode)" = menu-below ] && below='one more line'
+  stty -echo -icanon
+  while :; do
+    printf '\\033[H\\033[2J Folder: %s\\n\\n Trust this folder?\\n\\n' "$folder"
+    if [ $at = no ]; then printf ' ❯ No, cancel\\n   Yes, I trust this folder\\n'; else printf '   No, cancel\\n ❯ Yes, I trust this folder\\n'; fi
+    printf '\\n enter to confirm · esc to cancel\\n%s\\n' "$below"
+    IFS= read -rsn1 key
+    case $key in
+      $'\\033') read -rsn2 key; echo "key $key" >> typed; [ "$(cat mode)" = menu-stuck ] || at=yes ;;
+      '') echo "enter on $at" >> typed; [ $at = yes ] && return; exit 1 ;;
+      *) echo "key $key" >> typed ;;
+    esac
+  done
+}
 case $(cat mode) in
+  menu*) menu; printf '\\033[H\\033[2J'; up; listen ;;
   exit) echo "Error: You must be logged in to use Remote Control"; exit 1 ;;
   silent) echo "see https://claude.ai/code) to begin"; stay ;;
   trust) echo "Trusting turns on hooks"; printf 'Trust %s? [y/N] ' "$PWD"; read -r line; echo "$line" >> typed; echo "Trust saved"; sleep 1; up; listen ;;
@@ -45,6 +65,12 @@ esac
 `);
 // Offline while the file exists. Never touches the real network.
 bin('curl', `#!/bin/bash\n[ -e "${home}/offline" ] && exit 6\nexit 0\n`);
+
+// The real time plus the seconds in the file, to make the clock jump.
+bin('date', `#!/bin/bash
+[ "$*" = +%s ] && [ -e "${home}/jump" ] && { echo $(($(/bin/date +%s) + $(cat "${home}/jump"))); exit; }
+exec /bin/date "$@"
+`);
 
 const TUNE = { wait: 15, poll: 0.2, pauses: [1, 1, 1, 1] };
 const HOUR = 1 / 3600;
@@ -101,10 +127,107 @@ test('alive without a session link is not running', { skip }, () => {
 
 test('the trust question gets one y, and the live session gets none', { skip }, async () => {
   const { rc, read } = repo('trust');
-  const r = rc('start');
+  const r = rc('start', { trust: true });
   assert.strictEqual(r.state, 'running');
   await new Promise((done) => { setTimeout(done, 1500); });
   assert.deepStrictEqual(read('typed'), ['y']);
+  rc('stop');
+});
+
+test('the trust menu is answered only with consent, for this folder, and with the cursor on yes', { skip }, () => {
+  const ok = repo('menu');
+  assert.strictEqual(ok.rc('start', { trust: true }).state, 'running');
+  assert.deepStrictEqual(ok.read('typed'), ['key [B', 'enter on yes']);
+  ok.rc('stop');
+
+  // Without the user's word nothing is typed, and start doesn't wait for its limit.
+  for (const mode of ['menu', 'trust']) {
+    const no = repo(mode);
+    const began = Date.now();
+    assert.throws(() => no.rc('start', { tune: { ...TUNE, wait: 40 } }), (err) => /--trust/.test(err.message) && /run `claude` there once/.test(err.message));
+    assert.ok(Date.now() - began < 12000, `took ${Date.now() - began} ms`);
+    assert.deepStrictEqual(no.read('typed'), []);
+    assert.strictEqual(no.rc('status').state, 'failed');
+    assert.notStrictEqual(tmux('has-session', '-t', `=${no.rc('status').session}`).status, 0);
+  }
+
+  const other = repo('menu');
+  fs.writeFileSync(path.join(other.dir, 'shown'), `${other.dir}-else`);
+  const wrapped = repo('menu');
+  fs.writeFileSync(path.join(wrapped.dir, 'shown'), `${wrapped.dir.slice(0, -3)}\n ${wrapped.dir.slice(-3)}`);
+  for (const r of [other, wrapped, repo('menu-below')]) {
+    assert.throws(() => r.rc('start', { trust: true }), /could not be matched/);
+    assert.deepStrictEqual(r.read('typed'), []);
+  }
+
+  const stuck = repo('menu-stuck');
+  assert.throws(() => stuck.rc('start', { trust: true, tune: { ...TUNE, wait: 3 } }), /no session link/);
+  assert.ok(stuck.read('typed').length > 0);
+  assert.ok(stuck.read('typed').every((k) => k === 'key [B'));
+  assert.throws(() => stuck.rc('start', { trust: 'yes' }), /trust must be/);
+});
+
+test('CLAUDE_CONFIG_DIR reaches the session through a running tmux server, and no secret does', { skip }, (t) => {
+  t.after(() => { delete process.env.CLAUDE_CONFIG_DIR; delete process.env.DAMI_TEST_SECRET; });
+  tmux('new-session', '-d', '-s', 'keeps-the-server', 'sleep 60');
+  const { rc, read } = repo('ok');
+  const config = path.join(tmp, "it's a config");
+  process.env.CLAUDE_CONFIG_DIR = config;
+  process.env.DAMI_TEST_SECRET = 'hunter2';
+  rc('start');
+  const files = path.join(home, '.dami', 'rc');
+  for (const f of fs.readdirSync(files)) assert.doesNotMatch(fs.readFileSync(path.join(files, f), 'utf8'), /hunter2/);
+  // Like its other settings, restart keeps it.
+  delete process.env.CLAUDE_CONFIG_DIR;
+  rc('restart');
+  rc('stop');
+  rc('start');
+  assert.deepStrictEqual(read('env'), [`${config}|`, `${config}|`, '|']);
+  rc('stop');
+  tmux('kill-session', '-t', '=keeps-the-server');
+});
+
+test('a tmux session dami did not start is never stopped or called running', { skip }, () => {
+  const { rc, read } = repo('ok');
+  const { session } = rc('status');
+  tmux('new-session', '-d', '-s', session, 'sleep 60');
+  assert.strictEqual(rc('status').state, 'stopped');
+  assert.match(rc('status').note, /dami did not start it/);
+  rc('stop');
+  assert.throws(() => rc('start'), /dami did not start it/);
+  assert.throws(() => rc('restart'), /dami did not start it/);
+  assert.strictEqual(tmux('has-session', '-t', `=${session}`).status, 0);
+  assert.deepStrictEqual(read('launches'), []);
+  tmux('kill-session', '-t', `=${session}`);
+});
+
+test('a leading dash in the title is safe, and stop leaves no script', { skip }, () => {
+  const { rc, read } = repo('ok', '-dash');
+  const { session } = rc('start');
+  assert.match(read('launches')[0], / --name=-dash on /);
+  rc('stop');
+  assert.ok(!fs.existsSync(path.join(home, '.dami', 'rc', `${session}.sh`)));
+});
+
+test('an empty HOME is an error', { skip }, (t) => {
+  t.after(() => { process.env.HOME = home; });
+  const { rc } = repo('ok');
+  process.env.HOME = '';
+  assert.throws(() => rc('status'), /HOME is empty/);
+});
+
+test('a clock jump counts as active', { skip }, async (t) => {
+  const jump = path.join(home, 'jump');
+  t.after(() => fs.rmSync(jump, { force: true }));
+  const { rc } = repo('ok');
+  rc('start', { idle_hours: 1, tune: { ...TUNE, idleEvery: 1 } });
+  for (const seconds of ['7200', '-7200']) {
+    fs.writeFileSync(jump, seconds);
+    await new Promise((done) => { setTimeout(done, 3000); });
+    const s = rc('status');
+    assert.strictEqual(s.state, 'running', s.reason);
+    assert.ok(s.idle_seconds < 60, `idle ${s.idle_seconds}`);
+  }
   rc('stop');
 });
 
@@ -115,7 +238,7 @@ test('a link means running, a second start reports the first, and no file holds 
   assert.strictEqual(r.link, LINK);
   assert.strictEqual(r.capacity, 4);
   assert.strictEqual(r.idle_limit_seconds, 86400);
-  assert.match(read('launches')[0], /--capacity 4 --name repo-\d+ on /);
+  assert.match(read('launches')[0], /--capacity 4 --name=repo-\d+ on /);
   const again = rc('start');
   assert.strictEqual(again.already_running, true);
   assert.strictEqual(again.link, LINK);
@@ -227,6 +350,27 @@ below 10`;
   assert.strictEqual(lib(`${table('10:00')}5 || echo unknown`), 'unknown');
 });
 
+test('other Remote Control processes are listed without their arguments', { skip }, () => {
+  const rows = [
+    '10 01:00 2048 /usr/bin/claude remote-control --name SECRET --settings SECRET',
+    '11 01:00 2048 claude --settings SECRET --remote-control my.box-1',
+    '12 01:00 2048 claude --remote-control=my_box --settings SECRET',
+    '13 01:00 2048 node /x/bin/claude --remote-control two SECRET words',
+    `14 01:00 2048 claude --remote-control ${'S'.repeat(41)}`,
+    '15 01:00 2048 claude --remote-control --settings SECRET',
+    '16 01:00 2048 claude --remote-control $SECRET',
+    '17 01:00 2048 claude --print rc SECRET',
+    '18 01:00 2048 vim remote-control',
+    '19 01:00 2048 claude remote-control',
+  ];
+  const got = lib(`ps() { cat <<'END'\n${rows.join('\n')}\nEND\n}\nothers 19`).split('\n').map((l) => l.split('\t').slice(1));
+  assert.deepStrictEqual(got.map((r) => r[3]), [
+    'claude remote-control', 'claude --remote-control my.box-1', 'claude --remote-control my_box',
+    'claude --remote-control', 'claude --remote-control', 'claude --remote-control', 'claude --remote-control',
+  ]);
+  assert.deepStrictEqual(got[0].slice(0, 3), ['10', '01:00', '2']);
+});
+
 test('settings that are not whole numbers never reach the shell arithmetic', { skip }, () => {
   const values = ['7', '0.2', '1.9', '08', '', 'soon', '-3', '1.2.3', '.', '.5'];
   const got = lib(values.map((v) => `whole '${v}' 30 1`).join('\n')).split('\n');
@@ -282,15 +426,25 @@ test('a session under the old cut name is found, but only for its own repo', { s
   assert.strictEqual(tmux('has-session', '-t', `=${old}`).status, 0);
   assert.strictEqual(rc(mine, 'stop').state, 'stopped');
   assert.notStrictEqual(tmux('has-session', '-t', `=${old}`).status, 0);
+  // The copy on a host is dami's own, so its trust question is answered without asking.
+  fs.writeFileSync(path.join(root, mine, 'mode'), 'menu');
+  assert.strictEqual(rc(mine, 'start').state, 'running');
+  rc(mine, 'stop');
   delete process.env.DAMI_SSH;
 });
 
 test('team_host needs no host for this machine, and a host named local wins', { skip }, () => {
   const { dir } = repo('ok');
   const call = (args) => handlers.team_host({ cwd: dir }, { action: 'remote_control', ...args });
-  assert.strictEqual(call({ control: 'start' }).host, 'local');
+  fs.writeFileSync(path.join(dir, 'mode'), 'menu');
+  assert.throws(() => call({ control: 'start' }), /--trust/);
+  const damistack = (...args) => spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'damistack.js'), 'rc', ...args], { cwd: dir, encoding: 'utf8' });
+  const started = damistack('start', '--trust');
+  assert.strictEqual(started.status, 0, started.stderr);
+  assert.strictEqual(call({ control: 'stop' }).state, 'stopped');
+  assert.strictEqual(call({ control: 'start', trust: true }).host, 'local');
   assert.strictEqual(call({ name: 'local' }).state, 'running');
-  const cli = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'damistack.js'), 'rc', 'stop'], { cwd: dir, encoding: 'utf8' });
+  const cli = damistack('stop');
   assert.strictEqual(cli.status, 0, cli.stderr);
   assert.match(cli.stdout, /stopped by request/);
   assert.throws(() => call({ control: 'begin' }), /Unknown control/);

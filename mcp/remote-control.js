@@ -31,6 +31,9 @@ function localRepoKey(dir) {
   return `${path.basename(dir).toLowerCase().replace(/[^a-z0-9_-]/g, '-')}-${hash(dir)}`;
 }
 
+const NO_CONSENT = 'claude asks whether to trust this folder, and only the user can say yes';
+const NO_MATCH = 'claude asks for trust, but the folder it names could not be matched to this one';
+
 // Shared by the script and the supervisor it writes.
 const LIB = `
 LINK='https://claude\\.ai/code[/?][A-Za-z0-9][^[:space:]]*'
@@ -45,6 +48,24 @@ whole() {
   [ "$v" -ge "\${3:-0}" ] && echo "$v" || echo "$3"
 }
 link() { pane | grep -oE "$LINK" | tail -1; }
+
+# The trust question at the bottom of the screen: "yn" for the [y/N] one, "no" or "yes" for the
+# menu with the cursor on that line, "other" for a menu that isn't plainly about folder $R.
+trust_question() {
+  pane | R="$R" awk '
+    { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); l[NR] = $0 }
+    END {
+      for (i = NR - 2; i <= NR; i++) if (l[i] ~ /^Trust .*\\? \\[y\\/N\\]$/) { print "yn"; exit }
+      for (q = NR; q > 0 && l[q] != "Trust this folder?"; q--);
+      if (!q || NR - q > 8) exit
+      no = "No, cancel"; yes = "Yes, I trust this folder"; at = "other"
+      if (NR == q + 3 && l[NR] ~ /^enter to confirm/ && l[q - 1] == "Folder: " ENVIRON["R"]) {
+        if (l[q + 1] == "❯ " no && l[q + 2] == yes) at = "no"
+        if (l[q + 1] == no && l[q + 2] == "❯ " yes) at = "yes"
+      }
+      print at
+    }'
+}
 
 # A session started from inside Claude Code must not pass that session's identity on.
 clean_env() {
@@ -131,6 +152,31 @@ below() {
     }'
 }
 
+# Other Remote Control processes on this machine, only to show them. $1: pids to leave out.
+# Arguments can hold keys, so only the flag and a plain --remote-control name are shown.
+others() {
+  ps -e -ww -o pid=,etime=,rss=,args= | awk -v mine="$1" '
+    function base(s) { sub(/.*\\//, "", s); return s }
+    BEGIN { n = split(mine, m, " "); for (i = 1; i <= n; i++) own[m[i]] = 1 }
+    {
+      if (base($4) == "claude") i = 5
+      else if (base($5) == "claude" && base($4) ~ /^(node|bash)$/) i = 6
+      else next
+      if ($1 in own) next
+      flag = name = ""
+      if ($i == "rc" || $i == "remote-control") flag = $i
+      for (; flag == "" && i <= NF; i++) {
+        if ($i !~ /^--(rc|remote-control)(=|$)/) continue
+        flag = name = $i
+        sub(/=.*/, "", flag)
+        if (!sub(/^[^=]*=/, "", name)) name = $(++i)
+        # More words after it: a name with spaces, or a prompt.
+        if (flag != "--remote-control" || name !~ /^[A-Za-z0-9._][A-Za-z0-9._-]*$/ || length(name) > 40 || (i < NF && $(i + 1) !~ /^-/)) name = ""
+      }
+      if (flag != "") printf "other\\t%s\\t%s\\t%d\\tclaude %s%s\\n", $1, $2, $3 / 1024, flag, name == "" ? "" : " " name
+    }'
+}
+
 # Sets idle to the seconds since anything happened below pid $2, counting from $1 at the
 # earliest, and busy to what keeps it up. Whatever can't be judged gives unknown, which counts
 # as active: a wrong stop loses work, a wrong stay only costs memory.
@@ -162,17 +208,22 @@ idle_for() {
 // Runs as the tmux session's only pane.
 const SUPERVISOR = `
 umask 077
+# Bash keeps the file open, so nothing is left to clean up however this ends.
+rm -f "$0"
 state=starting reason= restarts=0 exits= last_code= last_at= pid= ever= checked=$(now)
-active=$checked
+active=$checked tick=$checked
 save() {
   printf '%s\\n' "state=$state" "reason=$reason" "pid=$pid" "restarts=$restarts" "last_code=$last_code" "last_at=$last_at" \\
-    "active=$active" "idle_limit=$IDLE" "capacity=$CAP" > "$F.tmp" && mv -f "$F.tmp" "$F"
+    "active=$active" "idle_limit=$IDLE" "capacity=$CAP" "config_dir=$CLAUDE_CONFIG_DIR" > "$F.tmp" && mv -f "$F.tmp" "$F"
 }
 finish() { state=$1; reason=$2; pid=; save; exit 0; }
 idle_check() {
-  local t
+  local t step
   [ "$IDLE" -gt 0 ] || return 0
   t=$(now)
+  step=$((t - tick)) tick=$t
+  # The clock was set, or the machine slept: that time says nothing about idling.
+  if [ "$step" -lt 0 ] || [ "$step" -gt 300 ]; then active=$t checked=$t; save; return 0; fi
   [ $((t - checked)) -ge "$EVERY" ] || return 0
   checked=$t
   idle_for "$active" "$pid"
@@ -182,6 +233,31 @@ idle_check() {
         [ -n "$pid" ] && endtree "$pid"
         finish stopped "idle for $idle s, the limit is $IDLE s"
       fi ;;
+  esac
+}
+untrusted() {
+  state=failed reason=$1; save
+  # Stay a moment so start can read the pane.
+  sleep 30
+  endtree "$pid"
+  exit 0
+}
+# Answers the trust question at most once per launch, and presses Enter only on the yes line.
+trust_check() {
+  local question=$(trust_question)
+  # A half-drawn menu also reads as other, so look again before giving up.
+  [ "$question" = other ] && odd=$((odd + 1)) || odd=0
+  [ "$odd" -lt 3 ] || untrusted ${q(NO_MATCH)}
+  case $question in '' | other) return ;; esac
+  [ -n "$TRUST" ] || untrusted ${q(NO_CONSENT)}
+  if [ "$question" = no ]; then
+    $T send-keys -t "=$S:" Down
+    sleep 0.3
+    question=$(trust_question)
+  fi
+  case $question in
+    yn) asked=1; $T send-keys -t "=$S:" y Enter ;;
+    yes) asked=1; $T send-keys -t "=$S:" Enter ;;
   esac
 }
 # False only when the network is plainly down. Without curl, assume it is up.
@@ -194,18 +270,17 @@ online() {
 while :; do
   printf '\\033[H\\033[2J\\033[3J'
   sleep 0.2
-  linked= asked=
+  linked= asked= odd=0
   # Background jobs ignore ctrl-c, and claude's tools would inherit that.
-  (trap - INT QUIT; exec claude remote-control --spawn worktree --capacity "$CAP" --name "$TITLE" </dev/tty) &
+  (trap - INT QUIT; exec claude remote-control --spawn worktree --capacity "$CAP" --name="$TITLE" </dev/tty) &
   pid=$!
   state=starting; save
   while kill -0 "$pid" 2>/dev/null; do
     if [ -z "$linked" ]; then
       if [ -n "$(link)" ]; then
         linked=1 ever=1 state=running reason=; save
-      elif [ -z "$asked" ] && pane | tail -3 | grep -qE 'Trust .*\\? \\[y/N\\][[:space:]]*$'; then
-        asked=1
-        $T send-keys -t "=$S:" y Enter
+      elif [ -z "$asked" ]; then
+        trust_check
       fi
     fi
     idle_check
@@ -240,11 +315,13 @@ done
 `;
 
 // The whole script for one control. tune shortens the waits in tests.
-function buildScript({ control, repoExpr, session, oldSession, repo, title, sha, capacity, idleSeconds, socket, tune = {} }) {
+function buildScript({ control, repoExpr, session, oldSession, repo, title, sha, capacity, idleSeconds, trust, socket, tune = {} }) {
   const { wait = START_WAIT_S, poll = 1, pauses = PAUSES, idleEvery } = tune;
   return `${KIND_PATHS}
 {
 S=${q(session)} OLD=${q(oldSession || '')} T=${q(socket ? `tmux -L ${socket}` : 'tmux')} CONTROL=${control}
+fail() { echo "$1" >&2; exit 2; }
+[ -n "$HOME" ] || fail 'HOME is empty, so there is no place to keep the state'
 R=${repoExpr}
 [ -d "$R" ] && R=$(cd "$R" && pwd -P)
 D="$HOME/.dami/rc"
@@ -254,15 +331,22 @@ clean_env
 # A leading = makes tmux match the whole name, not a prefix.
 has() { $T has-session -t "=$1" 2>/dev/null; }
 field() { printf '%s\\t%s\\n' "$1" "$2"; }
-fail() { echo "$1" >&2; exit 2; }
+# Whether session $1 is one dami started. Older versions left no mark, so a session under the
+# old name counts when it is in this repo's folder.
+ours() {
+  has "$1" || return 1
+  [ -n "$($T show-options -qvt "=$1:" @dami_rc 2>/dev/null)" ] && return 0
+  [ "$1" = "$OLD" ] || return 1
+  case $($T display-message -pt "=$1:" '#{session_path}') in */${q(repo || '')}) return 0 ;; esac
+  return 1
+}
 
 command -v tmux >/dev/null || fail 'tmux is not installed on this machine'
 
 # Names were once cut without a hash, so an old name must also be in this repo's folder.
-if [ -n "$OLD" ] && [ "$OLD" != "$S" ] && ! has "$S" && has "$OLD"; then
-  case $($T display-message -pt "=$OLD:" '#{session_path}') in */${q(repo || '')}) S=$OLD F="$D/$OLD.state" ;; esac
-fi
+if [ -n "$OLD" ] && [ "$OLD" != "$S" ] && ! ours "$S" && ours "$OLD"; then S=$OLD F="$D/$OLD.state"; fi
 
+FOREIGN="a tmux session named $S is there, but dami did not start it"
 panes() { $T list-panes -s -t "=$S" -F '#{pane_pid}' 2>/dev/null; }
 mark() {
   mkdir -p "$D"
@@ -274,13 +358,16 @@ end_session() {
   mark "$1" "$2"
 }
 not_inside() {
-  if has "$S" && tree $(panes) | grep -qx "$$"; then fail "this session runs inside that Remote Control, so it can't $CONTROL it. Run it from another terminal"; fi
+  if ours "$S" && tree $(panes) | grep -qx "$$"; then fail "this session runs inside that Remote Control, so it can't $CONTROL it. Run it from another terminal"; fi
 }
 
 report() {
-  local st why pid created url a
+  local st why pid created= url a
+  # Its transcripts are in the settings folder it runs with, not in this caller's.
+  [ ! -f "$F" ] || CLAUDE_CONFIG_DIR=$(get config_dir)
   # The session first: once it is gone, the state file is final. It can end at any point here.
-  created=$($T display-message -pt "=$S:" '#{session_created}' 2>/dev/null)
+  if ours "$S"; then created=$($T display-message -pt "=$S:" '#{session_created}' 2>/dev/null)
+  elif has "$S"; then field note "$FOREIGN"; fi
   st=$(get state) why=$(get reason) pid=$(get pid)
   if [ -n "$created" ]; then
     url=$(link)
@@ -311,27 +398,15 @@ report() {
   field capacity "$(get capacity)"
 }
 
-# Other Remote Control processes on this machine, only to show them.
-others() {
-  local mine=
-  has "$S" && mine=$(tree $(panes) | tr '\\n' ' ')
-  ps -e -ww -o pid=,etime=,rss=,args= | awk -v mine="$mine" '
-    BEGIN { n = split(mine, m, " "); for (i = 1; i <= n; i++) own[m[i]] = 1 }
-    {
-      a = $4; sub(/.*\\//, "", a); b = $5; sub(/.*\\//, "", b)
-      if (($1 in own) || !(a == "claude" || b == "claude" && (a == "node" || a == "bash"))) next
-      cmd = $0; sub(/^ *[0-9]+ +[^ ]+ +[0-9]+ +/, "", cmd)
-      if (cmd !~ / (rc|remote-control|--rc|--remote-control)( |=|$)/) next
-      gsub(/\\t/, " ", cmd)
-      printf "other\\t%s\\t%s\\t%d\\t%s\\n", $1, $2, $3 / 1024, substr(cmd, 1, 60)
-    }'
-}
-
-if [ "$CONTROL" = status ]; then report; others; exit 0; fi
+if [ "$CONTROL" = status ]; then
+  report
+  others "$(ours "$S" && tree $(panes) | tr '\\n' ' ')"
+  exit 0
+fi
 
 if [ "$CONTROL" = stop ]; then
   not_inside
-  if has "$S"; then end_session stopped 'stopped by request'; else field note 'it was not running'; fi
+  if ours "$S"; then end_session stopped 'stopped by request'; else field note 'it was not running'; fi
   report
   exit 0
 fi
@@ -343,14 +418,16 @@ if [ "$CONTROL" = restart ]; then
   not_inside
   # Keep the settings it ran with, unless this call names new ones.
   CAP=\${CAP:-$(get capacity)} IDLE=\${IDLE:-$(get idle_limit)}
-  has "$S" && end_session stopped 'stopped to restart'
-elif has "$S"; then
+  CLAUDE_CONFIG_DIR=\${CLAUDE_CONFIG_DIR:-$(get config_dir)}
+  ours "$S" && end_session stopped 'stopped to restart'
+elif ours "$S"; then
   if [ "$(get state)" = failed ]; then end_session failed 'cleared for a new start'
   else field already 1; report; exit 0; fi
 fi
 CAP=$(whole "$CAP" ${DEFAULT_CAPACITY} 1) IDLE=$(whole "$IDLE" ${DEFAULT_IDLE_HOURS * 3600})
 PAUSES="${PAUSES.map((s, i) => `$(whole ${q(String(pauses[i]))} ${s} 1)`).join(' ')}"
 S=${q(session)} F="$D/${session}.state"
+has "$S" && fail "$FOREIGN"
 ${sha ? `# Move the copy to the commit just sent, unless someone left changes in it.
 if [ -z "$(git -C "$R" status --porcelain)" ]; then git -C "$R" checkout -q --detach ${q(sha)}; else field note 'left the copy as it was: it has uncommitted changes'; fi
 ` : ''}
@@ -359,7 +436,9 @@ mkdir -p "$D"
 rm -f "$F"
 EVERY=${idleEvery ?? '$((IDLE / 4)); [ "$EVERY" -gt 300 ] && EVERY=300; [ "$EVERY" -lt 1 ] && EVERY=1'}
 {
-  printf '%s=%q\\n' PATH "$PATH" S "$S" T "$T" R "$R" F "$F" CAP "$CAP" IDLE "$IDLE" EVERY "$EVERY" POLL ${poll} PAUSES "$PAUSES" TITLE ${q(title)}
+  printf '%s=%q\\n' PATH "$PATH" S "$S" T "$T" R "$R" F "$F" CAP "$CAP" IDLE "$IDLE" EVERY "$EVERY" POLL ${poll} PAUSES "$PAUSES" TRUST ${q(trust ? '1' : '')} TITLE ${q(title)}
+  # A running tmux server has its own environment, so the folder goes in here, set or not.
+  if [ -n "$CLAUDE_CONFIG_DIR" ]; then printf 'export CLAUDE_CONFIG_DIR=%q\\n' "$CLAUDE_CONFIG_DIR"; else echo 'unset CLAUDE_CONFIG_DIR'; fi
   cat <<'DAMI_RC_END'
 ${LIB}
 clean_env
@@ -367,7 +446,8 @@ ${SUPERVISOR}
 DAMI_RC_END
 } > "$D/$S.sh"
 # Wide, so the link stays on one line.
-$T new-session -d -s "$S" -x 200 -y 50 -c "$R" bash "$D/$S.sh" || fail 'tmux could not start a session'
+$T new-session -d -s "$S" -x 200 -y 50 -c "$R" bash "$D/$S.sh" \\; set-option -t "=$S:" @dami_rc 1 \\
+  || { rm -f "$D/$S.sh"; fail 'tmux could not start a session'; }
 
 up= end=$(($(now) + ${wait}))
 while [ "$(now)" -lt "$end" ] && has "$S"; do
@@ -390,7 +470,9 @@ exit 0
 `;
 }
 
-function hint(text) {
+function hint(text, host) {
+  if (text.includes(NO_CONSENT) && !host) return 'If the user trusts it, start again with --trust (team_host: trust: true), or run `claude` there once and accept.';
+  if (text.includes(NO_CONSENT) || text.includes(NO_MATCH)) return 'Run `claude` there once and accept the trust question.';
   if (/Enable Remote Control\?/.test(text)) return 'Run `claude remote-control` once there and answer its one-time question.';
   if (/not a git repo|git repository/i.test(text)) return 'The folder must be a git repo: run `git init` and commit once.';
   if (/not trusted|Trust .*\?/i.test(text)) return 'Run `claude` once in that folder and accept the trust question.';
@@ -440,15 +522,16 @@ function runLocal(script, timeoutMs) {
   return r;
 }
 
-function checkOptions({ control, capacity, idle_hours: idleHours }) {
+function checkOptions({ control, capacity, idle_hours: idleHours, trust }) {
   if (!CONTROLS.includes(control)) throw new Error(`Unknown control ${control}. Use ${CONTROLS.join(', ')}.`);
   if (capacity !== undefined && !(Number.isInteger(capacity) && capacity >= 1)) throw new Error('capacity must be a whole number, 1 or more.');
   if (idleHours !== undefined && !(Number.isFinite(idleHours) && idleHours >= 0)) throw new Error('idle_hours must be 0 (never stop) or more.');
+  if (trust !== undefined && typeof trust !== 'boolean') throw new Error('trust must be true or false.');
 }
 
 // host null is this machine, in cwd itself. Otherwise repo is the copy's folder on the host.
-function remoteControl(host, { control, cwd, repo, sha, capacity, idle_hours: idleHours, tune }) {
-  checkOptions({ control, capacity, idle_hours: idleHours });
+function remoteControl(host, { control, cwd, repo, sha, capacity, idle_hours: idleHours, trust, tune }) {
+  checkOptions({ control, capacity, idle_hours: idleHours, trust });
   const dir = host ? null : fs.realpathSync(cwd);
   const key = host ? repo : localRepoKey(dir);
   const script = buildScript({
@@ -457,6 +540,8 @@ function remoteControl(host, { control, cwd, repo, sha, capacity, idle_hours: id
     sha,
     capacity,
     tune,
+    // On a host the folder is dami's own copy of the repo. Here it needs the user's word.
+    trust: Boolean(host) || trust,
     repoExpr: host ? `${rootExpr(host)}/${q(repo)}` : q(dir),
     session: sessionName(key),
     oldSession: host && oldSessionName(repo),
@@ -469,7 +554,7 @@ function remoteControl(host, { control, cwd, repo, sha, capacity, idle_hours: id
   const where = host ? host.name : 'local';
   if (r.status !== 0) {
     const text = (r.stderr || r.stdout || '').trim().slice(-1500);
-    if (r.status === 3) throw new Error(`Remote Control did not start on ${where}: ${text}\n${hint(text)}`);
+    if (r.status === 3) throw new Error(`Remote Control did not start on ${where}: ${text}\n${hint(text, host)}`);
     throw new Error(text || `Remote Control ${control} on ${where} failed${host ? ` over ssh ${host.ssh}` : ''}`);
   }
   const { got, others } = parseReport(r.stdout);
