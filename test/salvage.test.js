@@ -27,6 +27,17 @@ process.stdin.on('end', () => {
     fs.writeFileSync('wip.txt', 'unfinished');
     fs.writeFileSync('junk.log', 'ignored');
   }
+  const base = (input.match(/base=(\\S+)/) || [])[1];
+  const sh = (...a) => execFileSync('git', ['-c', 'user.name=agent', '-c', 'user.email=a@b', ...a], { encoding: 'utf8' }).trim();
+  if (input.includes('to-main')) sh('checkout', '-q', '--ignore-other-worktrees', base);
+  if (input.includes('detach')) sh('checkout', '-q', '--detach');
+  if (input.includes('own-commit')) { fs.writeFileSync('two.txt', '2'); sh('add', 'two.txt'); sh('commit', '-qm', 'two'); fs.rmSync('wip.txt', { force: true }); }
+  if (input.includes('conflict')) {
+    const cur = sh('branch', '--show-current');
+    sh('checkout', '-qb', 'other', 'HEAD~1'); fs.writeFileSync('c.txt', 'y'); sh('add', 'c.txt'); sh('commit', '-qm', 'y');
+    sh('checkout', '-q', cur); fs.writeFileSync('c.txt', 'x'); sh('add', 'c.txt'); sh('commit', '-qm', 'x');
+    try { sh('merge', 'other'); } catch {}
+  }
   if (pidfile) fs.writeFileSync(pidfile, String(spawn('sleep', ['300'], { stdio: 'ignore' }).pid));
   console.log('started \\x1b[31mwork\\x1b[0m');
   setTimeout(() => {}, 300000);
@@ -84,8 +95,8 @@ test('a timed-out isolated write run: group dead, work committed on its branch, 
   const run = await finished(hub, r.id);
   hub.close();
   assert.strictEqual(run.status, 'timed-out');
-  assert.match(run.error, new RegExp(`^No reply within 0\\.05 minutes\\. 2 commits and unfinished edits are on ${run.branch}\\.`));
-  assert.strictEqual(run.commits, 2);
+  assert.match(run.error, new RegExp(`^No reply within 0\\.05 minutes\\. 1 commit and unfinished edits are on ${run.branch}\\.`));
+  assert.strictEqual(run.commits, 1);
   assert.strictEqual(run.salvaged, true);
   assert.ok(dead(Number(fs.readFileSync(pidfile, 'utf8'))), 'grandchild must be dead');
   assert.strictEqual(git(cwd, 'log', '-1', '--format=%s|%an <%ae>', run.branch), `dami: unfinished work from ${r.id} (timed-out)|dami <dami@localhost>`);
@@ -105,7 +116,7 @@ test('a stopped run streams output to disk, kills its group, keeps status stoppe
   const run = await until(async () => { const v = await hub.call('team_run', { id: r.id }); return v.salvaged && v; });
   hub.close();
   assert.strictEqual(run.status, 'stopped');
-  assert.strictEqual(run.commits, 2);
+  assert.strictEqual(run.commits, 1);
   assert.match(run.error, new RegExp(`on ${run.branch}\\.`));
   assert.ok(dead(Number(fs.readFileSync(pidfile, 'utf8'))), 'grandchild must be dead');
   assert.match(git(cwd, 'log', '-1', '--format=%s', run.branch), /\(stopped\)$/);
@@ -159,4 +170,79 @@ test('a reply that starts with BLOCKED: finishes as failed with the reason', asy
   hub.close();
   assert.strictEqual(run.status, 'failed');
   assert.match(run.error, /no shell here/);
+});
+
+// Runs the agent with a message, waits for the timeout and returns the run and the repo.
+async function timedOut(name, message, before) {
+  const cwd = repo(name);
+  const base = git(cwd, 'branch', '--show-current');
+  if (before) before(cwd);
+  const hub = connect(cwd); await hub.ready;
+  const r = await hub.call('team_ask', { to: 'codex', mode: 'write', isolate: true, timeout_minutes: 0.05, message: `${message} base=${base}` });
+  const run = await finished(hub, r.id);
+  hub.close();
+  return { cwd, base, run, id: r.id };
+}
+
+test('an agent that left its branch for the user\'s branch: that branch and HEAD are untouched, work goes to a new branch', async () => {
+  const { cwd, base, run, id } = await timedOut('t6', 'please edit to-main');
+  assert.strictEqual(git(cwd, 'rev-parse', base), git(cwd, 'rev-parse', 'HEAD'));
+  assert.strictEqual(git(cwd, 'log', '-1', '--format=%s', base), 'init');
+  assert.strictEqual(run.salvaged, true);
+  assert.match(run.error, new RegExp(`was on branch ${base}, not ${run.branch}`));
+  assert.match(run.error, new RegExp(`on dami/${id}-unfinished`));
+  assert.match(git(cwd, 'log', '-1', '--format=%s', `dami/${id}-unfinished`), /unfinished work/);
+  const wt = run.folder;
+  assert.strictEqual(git(wt, 'symbolic-ref', '--short', 'HEAD'), base, 'tree left on the branch the agent chose');
+  assert.match(git(wt, 'status', '--porcelain'), /wip\.txt/, 'tree untouched');
+});
+
+test('a detached tree with edits gets a new branch; without edits its own commits stay reachable', async () => {
+  const a = await timedOut('t7', 'please edit detach');
+  assert.match(a.run.error, /detached HEAD, not/);
+  assert.match(git(a.cwd, 'log', '-1', '--format=%s', `dami/${a.id}-unfinished`), /unfinished work/);
+  assert.strictEqual(a.run.salvaged, true);
+  const b = await timedOut('t8', 'please edit detach own-commit');
+  assert.ok(!b.run.salvaged);
+  assert.strictEqual(git(b.cwd, 'log', '-1', '--format=%s', `dami/${b.id}-unfinished`), 'two');
+  assert.match(b.run.error, new RegExp(`Its commits are on dami/${b.id}-unfinished`));
+});
+
+test('an existing -unfinished branch is not overwritten', async () => {
+  const { cwd, run, id } = await timedOut('t9', 'please edit detach', (dir) => {
+    execFileSync('git', ['-C', dir, 'branch', 'dami/r1-unfinished']);
+  });
+  assert.strictEqual(git(cwd, 'log', '-1', '--format=%s', 'dami/r1-unfinished'), 'init');
+  assert.match(run.error, /Could not save its work/);
+  assert.strictEqual(id, 'r1');
+  assert.ok(!run.salvaged);
+});
+
+test('a tree mid-merge is saved and the note warns about conflict markers', async () => {
+  const { cwd, run } = await timedOut('t10', 'please edit conflict');
+  assert.strictEqual(run.salvaged, true);
+  assert.match(run.error, /conflict markers/);
+  assert.match(git(cwd, 'show', `${run.branch}:c.txt`), /<<<<<<<|>>>>>>>/);
+});
+
+test('multi-byte output split across chunks is written raw and decoded whole', () => {
+  const { capture } = require('../mcp/salvage');
+  const file = path.join(tmp, 'mb.txt');
+  const c = capture(file);
+  const bytes = Buffer.from('a\u{1F600}b');
+  c.add(bytes.subarray(0, 3)); c.add(bytes.subarray(3));
+  assert.ok(fs.readFileSync(file).equals(bytes));
+  assert.strictEqual(c.tail(), 'a\u{1F600}b');
+});
+
+test('a BLOCKED finish states its reason once in the hub message', async () => {
+  const cwd = repo('t11');
+  const hub = connect(cwd); await hub.ready;
+  const r = await hub.call('team_ask', { to: 'codex', message: 'please block' });
+  await finished(hub, r.id);
+  hub.close();
+  const root = path.join(tmp, 'hub');
+  const msgs = fs.readdirSync(root).flatMap((d) => { try { return JSON.parse(fs.readFileSync(path.join(root, d, 'state.json'), 'utf8')).messages; } catch { return []; } });
+  const msg = msgs.find((m) => m.from === 'hub' && /BLOCKED/.test(m.text)).text;
+  assert.strictEqual(msg.split('no shell here').length - 1, 1, msg);
 });

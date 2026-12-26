@@ -25,7 +25,7 @@ function finish(fields) {
     const label = `${run.kind} run ${id} ${run.status}`;
     state.messages.push({
       id: nextId(state, 'm'), from: 'hub', to: run.from, at: Date.now(), readBy: [],
-      text: `${label}:\n${[run.error, run.reply].filter(Boolean).join('\n').slice(0, MAX_MESSAGE)}`,
+      text: `${label}:\n${[run.error, /^BLOCKED:/.test(run.reply || '') ? '' : run.reply].filter(Boolean).join('\n').slice(0, MAX_MESSAGE)}`,
     });
   });
 }
