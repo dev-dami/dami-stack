@@ -27,6 +27,7 @@ bin('claude', `#!/bin/bash
 [ "$1" = --print ] && while :; do sleep 0.2; done
 echo "$*" >> launches
 printf '%s|%s\\n' "$CLAUDE_CONFIG_DIR" "$DAMI_TEST_SECRET" >> env
+printf 'dir=%s tree=%s\\n' "$GIT_DIR" "$GIT_WORK_TREE" >> gitenv
 n=$(wc -l < launches)
 up() { echo "Connected ${LINK}"; }
 go() { until [ -e go ]; do sleep 0.1; done; }
@@ -185,6 +186,20 @@ test('CLAUDE_CONFIG_DIR reaches the session through a running tmux server, and n
   assert.deepStrictEqual(read('env'), [`${config}|`, `${config}|`, '|']);
   rc('stop');
   tmux('kill-session', '-t', '=keeps-the-server');
+});
+
+test('a GIT_DIR and GIT_WORK_TREE of another repo reach neither git nor the session', { skip }, (t) => {
+  t.after(() => { delete process.env.GIT_DIR; delete process.env.GIT_WORK_TREE; });
+  const other = repo('other');
+  process.env.GIT_DIR = path.join(other.dir || tmp, '.git');
+  process.env.GIT_WORK_TREE = other.dir || tmp;
+  // The tmux server starts here with them in its own environment, as a long-running one would.
+  tmux('new-session', '-d', '-s', 'keeps-the-server-git', 'sleep 60');
+  const { rc, read } = repo('git-env');
+  rc('start');
+  assert.deepStrictEqual(read('gitenv'), ['dir= tree=']);
+  rc('stop');
+  tmux('kill-session', '-t', '=keeps-the-server-git');
 });
 
 test('a tmux session dami did not start is never stopped or called running', { skip }, () => {
