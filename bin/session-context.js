@@ -57,7 +57,8 @@ if (!process.env.DAMI_RUN) {
     process.stdout.write(restoreHint());
   } catch { /* no git, no hint */ }
 }
-if (!process.env.TMPDIR && process.env.CLAUDE_ENV_FILE && !process.stdin.isTTY) {
+// Without CLAUDE_ENV_FILE nothing can be exported; open() then only ends the trust in an older folder.
+if (!process.env.TMPDIR && !process.stdin.isTTY) {
   try {
     const dir = sessionTmp.open(JSON.parse(fs.readFileSync(0, 'utf8')).session_id, process.env.CLAUDE_ENV_FILE);
     if (dir) sessionTmp.sweep(dir);

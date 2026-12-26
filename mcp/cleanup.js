@@ -569,4 +569,4 @@ function sweepNow(hub, { now = Date.now(), budgetMs = SWEEP_BUDGET_MS, env = pro
 
 if (require.main === module && process.argv[2] === '--sweep' && process.argv[3]) sweepNow(process.argv[3]);
 
-module.exports = { REBUILDABLE, clean, deleteRebuildable, discover, gitEnv, inspect, measure, mountIn, mountPoints, notUserProcess, remove, repoRoots, sweep, sweepNow, treeInUse };
+module.exports = { REBUILDABLE, clean, deleteRebuildable, discover, gitEnv, inspect, measure, mountBlocks, mountIn, mountPoints, notUserProcess, remove, repoRoots, sweep, sweepNow, treeInUse };
