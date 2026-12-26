@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { KINDS, which } = require('./agents');
+const cleanup = require('./cleanup');
 const hosts = require('./hosts');
 const { nextId, teamId, withState } = require('./store');
 
@@ -211,7 +212,7 @@ function admit(active, probe = { freeMb: os.freemem() / 1048576, load: os.loadav
   const minDisk = env.DAMI_MIN_DISK_GB && Number(env.DAMI_MIN_DISK_GB) >= 0 ? Number(env.DAMI_MIN_DISK_GB) : MIN_FREE_DISK_GB;
   const diskGb = probe.diskGb === undefined ? Infinity : probe.diskGb;
   if (diskGb < minDisk) {
-    throw new Error(`Host disk low: ${diskGb.toFixed(1)} GB free in ${os.tmpdir()}. Remove finished worktrees and target dirs, then retry.`);
+    throw new Error(`Host disk low: ${diskGb.toFixed(1)} GB free in ${os.tmpdir()}. Run damistack clean to see finished worktrees, damistack clean --apply to remove them, then retry.`);
   }
 }
 
@@ -253,6 +254,9 @@ function ask({ dir, me, cwd }, args) {
       status: 'running', started: Date.now(), timeoutMinutes, ...tuning,
     };
   } else {
+    if (args.isolate) {
+      try { cleanup.sweep(dir); } catch { /* a sweep never fails an ask */ }
+    }
     const worktree = args.isolate ? makeWorktree(cwd, dir, id) : null;
     run = {
       kind: args.to, mode, from: me.name, cwd: worktree ? worktree.tree : cwd, branch: worktree && worktree.branch,
