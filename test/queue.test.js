@@ -115,7 +115,7 @@ test('footprint can be disabled and leases are released', () => {
   const old = process.env.DAMI_FOOTPRINT;
   try {
     process.env.DAMI_FOOTPRINT = '0';
-    assert.equal(withPath(dir, () => probe('/hub', 'r1')).start, true);
+    assert.equal(withRoom(() => withPath(dir, () => probe('/hub', 'r1'))).start, true);
     withPath(dir, () => releaseLease('lease1'));
     assert.match(fs.readFileSync(`${dir}/footprint.called`, 'utf8'), /--release lease1/);
   } finally {
@@ -158,28 +158,18 @@ test('waitTurn releases the lease and keeps waiting when another run takes the s
   withState(state, (s) => {
     s.runs.r1 = { kind: 'codex', from: 'a', status: 'running', phase: 'queued', submitted: Date.now(), deadline: Date.now() + 30000 };
   });
-  const hook = path.join(state, 'hook.js');
-  fs.writeFileSync(hook, [
-    "const fs = require('fs');",
-    `const { withState } = require(${JSON.stringify(path.join(__dirname, '..', 'mcp', 'store'))});`,
-    `const dir = ${JSON.stringify(state)};`,
-    'const args = process.argv.slice(2);',
-    "fs.appendFileSync(dir + '/calls', args.join(' ') + '\\n');",
-    "if (args[2] === '--release') process.exit(0);",
-    "const count = (fs.existsSync(dir + '/admits') ? Number(fs.readFileSync(dir + '/admits', 'utf8')) : 0) + 1;",
-    "fs.writeFileSync(dir + '/admits', String(count));",
-    'if (count === 1) {',
-    "  withState(dir, (s) => { s.runs.r0 = { kind: 'codex', from: 'x', status: 'running', phase: 'executing' }; });",
-    `  const clear = 'setTimeout(() => { require(' + ${JSON.stringify(JSON.stringify(path.join(__dirname, '..', 'mcp', 'store')))} + ').withState(' + ${JSON.stringify(JSON.stringify(state))} + ', (s) => { s.runs.r0.status = "done"; delete s.runs.r0.phase; }); }, 300)';`,
-    "  const c = require('child_process').spawn(process.execPath, ['-e', clear], { detached: true, stdio: 'ignore' });",
-    '  c.unref();',
-    "  console.log(JSON.stringify({ v: 1, decision: 'start', lease: 'lease-lost', ttl_ms: 15000 }));",
-    '} else {',
-    "  console.log(JSON.stringify({ v: 1, decision: 'start', lease: 'lease-won', ttl_ms: 15000 }));",
-    '}',
-  ].join('\n'));
-  const fpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-footprint-'));
-  fs.writeFileSync(path.join(fpDir, 'footprint'), `#!${process.execPath}\nrequire(${JSON.stringify(hook)});\n`, { mode: 0o755 });
+  // Plain sh, because the hub gives footprint 500 ms and a loaded machine may start node slower.
+  // The waiter holds no lock while it asks, so the first answer can edit the state file itself.
+  const clear = path.join(state, 'clear.js');
+  fs.writeFileSync(clear, `setTimeout(() => require(${JSON.stringify(require.resolve('../mcp/store'))}).withState(${JSON.stringify(state)}, (s) => { s.runs.r0.status = 'done'; delete s.runs.r0.phase; }), 300);`);
+  const fpDir = footprint(`cd "${state}"
+echo "$*" >> calls
+if [ "$3" = "--release" ]; then exit 0; fi
+if [ -f taken ]; then echo '{"v":1,"decision":"start","lease":"lease-won","ttl_ms":15000}'; exit 0; fi
+: > taken
+sed 's/"runs":{/"runs":{"r0":{"kind":"codex","from":"x","status":"running","phase":"executing"},/' state.json > state.new && mv state.new state.json
+"${process.execPath}" clear.js > /dev/null 2>&1 < /dev/null &
+echo '{"v":1,"decision":"start","lease":"lease-lost","ttl_ms":15000}'`);
   const old = { fp: process.env.DAMI_FOOTPRINT, max: process.env.DAMI_MAX_PARALLEL, hc: process.env.DAMI_HOST_CHECK };
   delete process.env.DAMI_HOST_CHECK;
   process.env.DAMI_FOOTPRINT = '1';
@@ -205,19 +195,11 @@ test('waitTurn releases the lease and returns null when the run is stopped durin
   withState(state, (s) => {
     s.runs.r1 = { kind: 'codex', from: 'a', status: 'running', phase: 'queued', submitted: Date.now(), deadline: Date.now() + 30000 };
   });
-  const hook = path.join(state, 'hook.js');
-  fs.writeFileSync(hook, [
-    "const fs = require('fs');",
-    `const { withState } = require(${JSON.stringify(path.join(__dirname, '..', 'mcp', 'store'))});`,
-    `const dir = ${JSON.stringify(state)};`,
-    'const args = process.argv.slice(2);',
-    "fs.appendFileSync(dir + '/calls', args.join(' ') + '\\n');",
-    "if (args[2] === '--release') process.exit(0);",
-    "withState(dir, (s) => { s.runs.r1.status = 'stopped'; });",
-    "console.log(JSON.stringify({ v: 1, decision: 'start', lease: 'lease-stopped', ttl_ms: 15000 }));",
-  ].join('\n'));
-  const fpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-footprint-'));
-  fs.writeFileSync(path.join(fpDir, 'footprint'), `#!${process.execPath}\nrequire(${JSON.stringify(hook)});\n`, { mode: 0o755 });
+  const fpDir = footprint(`cd "${state}"
+echo "$*" >> calls
+if [ "$3" = "--release" ]; then exit 0; fi
+sed 's/"status":"running"/"status":"stopped"/' state.json > state.new && mv state.new state.json
+echo '{"v":1,"decision":"start","lease":"lease-stopped","ttl_ms":15000}'`);
   const old = { fp: process.env.DAMI_FOOTPRINT, hc: process.env.DAMI_HOST_CHECK };
   delete process.env.DAMI_HOST_CHECK;
   process.env.DAMI_FOOTPRINT = '1';
