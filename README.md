@@ -358,7 +358,7 @@ It uses your normal Herdr session. Set `DAMISTACK_SESSION` to use another.
 
 `damistack status` shows which agent kinds a run can start.
 
-`damistack link` points `~/.agents/skills/<skill>` at each skill folder, with directory junctions on Windows, so no admin rights are needed. It never overwrites anything. A name already taken by something that isn't ours is skipped and reported. It is optional: leave it alone if you place skills there another way.
+`damistack link` points `~/.agents/skills/<skill>` at each skill folder, with directory junctions on Windows, so no admin rights are needed. Run it again after a plugin update: links and hub entries made by an older version move to this one, and until then those agents keep using the old version. Nothing else is overwritten. A name already taken by something that isn't ours is skipped and reported. It is optional: leave it alone if you place skills there another way.
 
 ## Working on the stack
 

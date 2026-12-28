@@ -206,6 +206,18 @@ function approveHubInCodex() {
   return true;
 }
 
+// An entry made by an older version names that version's folder, which a plugin update leaves
+// behind. Points it at this copy and keeps the rest of the file. True when it changed one.
+function repoint(file) {
+  if (!fs.existsSync(file)) return false;
+  const here = hubEntry().args[0];
+  const text = fs.readFileSync(file, 'utf8');
+  const next = text.replace(/"((?:[^"\\\n]|\\.)*[\\/]bin[\\/]+dami-mcp\.js)"|'([^'\n]*[\\/]bin[\\/]dami-mcp\.js)'/g, () => JSON.stringify(here));
+  if (next === text || !next.includes(JSON.stringify(here))) return false;
+  fs.writeFileSync(file, next);
+  return true;
+}
+
 function registerCodex() {
   if (!which('codex')) return ['Codex', null, 'not installed'];
   const known = run('codex', ['mcp', 'get', 'dami'], { encoding: 'utf8' }).status === 0;
@@ -214,8 +226,9 @@ function registerCodex() {
     const added = run('codex', ['mcp', 'add', 'dami', '--', command, ...args], { encoding: 'utf8' });
     if (added.status !== 0) return ['Codex', false, `failed: ${added.stderr}`.trim()];
   }
+  const moved = known && repoint(path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'));
   if (!approveHubInCodex()) return ['Codex', false, 'registered, but could not pre-approve the hub tools'];
-  return ['Codex', true, known ? 'already registered, hub tools approved' : 'registered, hub tools approved'];
+  return ['Codex', true, moved ? 're-registered for this version, hub tools approved' : known ? 'already registered, hub tools approved' : 'registered, hub tools approved'];
 }
 
 // One new key goes into OpenCode's config, and nothing else in it changes.
@@ -230,7 +243,7 @@ function registerOpenCode() {
   }
   config.mcp = config.mcp || {};
   const servers = config.mcp.servers || config.mcp;
-  if (servers.dami) return ['OpenCode', true, 'already registered'];
+  if (servers.dami) return ['OpenCode', true, repoint(file) ? 're-registered for this version' : 'already registered'];
   const { command, args } = hubEntry();
   servers.dami = { type: 'local', command: [command, ...args] };
   fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
@@ -273,7 +286,7 @@ function registerAgy() {
       return ['Antigravity', false, 'mcp_config.json is not plain JSON, add the entry from `damistack mcp` by hand'];
     }
   }
-  if (servers.dami) return ['Antigravity', true, 'already registered'];
+  if (servers.dami) return ['Antigravity', true, repoint(file) ? 're-registered for this version' : 'already registered'];
   const { command, args } = hubEntry();
   const added = run(agy, ['mcp', 'add', 'dami', command, ...args], { encoding: 'utf8' });
   if (added.status !== 0) return ['Antigravity', false, `failed: ${added.stderr}`.trim()];
@@ -480,6 +493,18 @@ function linksTo(dest, target) {
   }
 }
 
+// True when dest is a link to this skill in another copy of the stack, such as the version
+// before a plugin update. That copy may be gone by now, so its path has to do.
+function olderLink(dest, name) {
+  let target;
+  try { target = path.resolve(path.dirname(dest), fs.readlinkSync(dest)); } catch { return false; }
+  if (path.basename(target) !== name || path.basename(path.resolve(target, '..', '..')) !== 'skills') return false;
+  const root = path.resolve(target, '..', '..', '..');
+  try { return JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8')).name === plugin.name; } catch {
+    return !fs.existsSync(root) && /[\\/]dami-stack[\\/]dami[\\/][^\\/]+$/.test(root);
+  }
+}
+
 // lstat, because a broken link still occupies the name and must not be replaced.
 function occupied(file) {
   try {
@@ -504,6 +529,10 @@ function link() {
     const label = name.padEnd(22);
     if (linksTo(dest, target)) {
       ok(label, 'already linked');
+    } else if (olderLink(dest, name)) {
+      fs.unlinkSync(dest);
+      fs.symlinkSync(target, dest, 'junction');
+      ok(label, 'linked to this version');
     } else if (occupied(dest)) {
       warn(label, 'skipped, something else is already there');
       skipped += 1;
