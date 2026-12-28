@@ -240,7 +240,7 @@ function ask({ dir, me, cwd }, args) {
   if (!KINDS.includes(args.to)) throw new Error(`to must be one of ${KINDS.join(', ')}.`);
   if (queued && !['read', 'write'].includes(mode)) throw new Error('mode must be read or write.');
   if (queued && args.wait_seconds !== undefined && (!Number.isFinite(args.wait_seconds) || args.wait_seconds < 0)) throw new Error('wait_seconds must be a non-negative number.');
-  if (queued && args.timeout_minutes !== undefined && (!Number.isFinite(args.timeout_minutes) || args.timeout_minutes < 1 || args.timeout_minutes > 60)) throw new Error('timeout_minutes must be between 1 and 60.');
+  if (queued && args.timeout_minutes !== undefined && (!Number.isFinite(args.timeout_minutes) || args.timeout_minutes <= 0 || args.timeout_minutes > 60)) throw new Error('timeout_minutes must be above 0 and at most 60.');
   if (queued && (typeof args.message !== 'string' || !args.message.trim())) throw new Error('message must be a non-empty string.');
   if (queued) for (const key of ['model', 'effort']) {
     if (args[key] !== undefined && !/^[\w.:/[\]-]{1,80}$/.test(String(args[key]))) throw new Error(`${key} holds characters a model name doesn't.`);
