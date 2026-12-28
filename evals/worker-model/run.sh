@@ -17,6 +17,8 @@ one() {
     find "$d/repo/skills" -name SKILL.md | wc -l > "$d/expected_skills"; else cp -r "$TD/$task/repo" "$d/repo"; fi
   (cd "$d/repo" && git init -q && git add -A && git -c user.email=b@b -c user.name=bench commit -qm init)
   model="${cfg%%+*}"; extra=()
+  # As root Claude Code refuses bypassPermissions, so root runs use auto mode, as hub runs do.
+  PERM=bypassPermissions; [ "$(id -u)" = 0 ] && PERM=auto
   [[ "$cfg" == *+rules ]] && extra=(--append-system-prompt-file "$RULES")
   start=$(date +%s)
   if [ "$model" = vibe ] && [[ "$cfg" == *+rules ]]; then echo "vibe+rules is not supported: Vibe can't append a rules file" >&2; return 1; fi
@@ -33,7 +35,7 @@ print(json.dumps({"total_cost_usd":e.get("cost_usd"),"is_error":e.get("outcome")
 PY
   else
   (cd "$d/repo" && timeout 900 claude -p "$(cat "$TD/$task/prompt.txt")" --model "$model" --effort medium \
-     --output-format json --permission-mode bypassPermissions --no-session-persistence \
+     --output-format json --permission-mode "$PERM" --no-session-persistence \
      --max-budget-usd 4 "${extra[@]}" > "$d/result.json" 2> "$d/stderr.txt")
   fi
   secs=$(( $(date +%s) - start ))
