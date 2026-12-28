@@ -7,7 +7,7 @@ Skills fire on the work's state, unprompted; each artifact feeds the next. Rules
 - Idea to merge: question-tree > work-chart > crew-lead > merge-case > after-action
 - Huge, open effort: work-chart hub
 - Improve, optimise, polish, fix-all, until-good: crew-lead race loop
-- Anything people look at, or a design system question: design-lead; an other-kind judge scores it, never the lead
+- Anything people look at, or a design system question: design-lead, which may ask first; an other-kind judge scores it, never the lead
 - Feature across data, server and screen: full-slice
 - Hard bug: root-cause-hunt > finish-line > after-action if it was costly
 - Inbound issues: intake-desk, then small work per order

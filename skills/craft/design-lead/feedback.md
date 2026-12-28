@@ -19,6 +19,7 @@ Short or angry feedback is still data. Don't defend, and don't ask what they mea
 
 3. **Check the size again.** A second complaint about the same screen means the direction failed: change the idea or arrangement, not the values. When they say the earlier version was better, restore it exactly, then apply only the part they asked for.
 4. **Fix the class, not the spot.** Search every screen for the same cause.
-5. **Reply in three lines:** what was wrong, what changed, the before and after screenshots.
+5. **Learn from it,** by the file `learn.md` in this skill.
+6. **Reply in three lines:** what was wrong, what changed, the before and after screenshots.
 
 Done when the cause is named with its place, every screen with that cause is fixed, and the judge saw the before and the after.

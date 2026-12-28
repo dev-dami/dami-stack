@@ -324,9 +324,11 @@ The other blocks fire on their own, or through `/dami:help`.
 
 | Skill | Job |
 |---|---|
-| `design-lead` | Take a visual request, design system question or complaint to a result the user keeps |
+| `design-lead` | Ask how much design you want, then take a visual request, question or complaint to a result you keep, and learn your taste |
 | `article-workshop` | Turn raw thought into a finished article |
 | `purposeful-tutor` | Teach a topic durably, with the working folder as memory |
+
+`design-lead` is opt-in. The first time work has a look, it asks whether you want the full process, some parts of it (`direction`, `build`, `judge`, `system`) or a plain build that matches what is there. It has no house style: it learns yours from what you keep and correct, and writes it to the project's `DESIGN.md` or, with your yes, to your prefs. To answer once for good, add a line to `~/.dami/prefs.md`: `design: full`, `design: judge` or `design: off`.
 
 ## damistack
 

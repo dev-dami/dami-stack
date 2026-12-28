@@ -20,7 +20,7 @@ Work in vertical slices: one action a user can finish, through every layer, befo
 
 4. **Server.** Rules live in one place, called by thin routes. The server works out prices, totals, stock, ownership and time itself and never takes them from the client. Use the skill `failing-test-first` at that seam, with a test for the wrong user and one for the same request sent twice.
 
-5. **Screen.** Use the skill `design-lead`. Wire it to the real endpoint, and build each state: loading, empty, one, many, error with a way back, not allowed, slow. Then remove the mock it replaces.
+5. **Screen.** Use the skill `design-lead`; it finds out first how much design the person wants. Wire it to the real endpoint, and build each state: loading, empty, one, many, error with a way back, not allowed, slow. Then remove the mock it replaces.
 
 6. **Drive it.** Run the real app on its own port and database, do the action as a user in a browser, reload, and check the stored row. Do it once as someone who shouldn't be able to. A green type check proves none of this.
 
