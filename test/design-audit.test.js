@@ -82,3 +82,23 @@ test('hundreds of close colours print in full without failing, and the cut is st
   assert.strictEqual(r.status, 0, r.stderr);
   assert.match(r.stdout, /329 least used colours were not compared/);
 });
+
+test('a brace inside a string does not hide a clash, and a style block has scopes too', (t) => {
+  const twice = ':root { --a: #111111; }\n.x::before { content: "{"; }\n:root { --a: #222222; }';
+  assert.deepStrictEqual(measure(project(t, { 'a.css': twice })).clash.map((c) => c.name), ['--a']);
+  const vue = measure(project(t, { 'App.vue': `<template><p>{ x }</p></template>\n<style scoped>\n${twice}\n</style>` }));
+  assert.deepStrictEqual(vue.clash.map((c) => c.list.map((d) => d.at)), [['App.vue:3', 'App.vue:5']]);
+  const apart = measure(project(t, { 'A.vue': '<style scoped>\n:root { --a: #111111; }\n</style>', 'B.vue': '<style scoped>\n:root { --a: #222222; }\n</style>' }));
+  assert.deepStrictEqual(apart.clash, []);
+});
+
+test('tokens in a style object end at their own value, and a link target is not a colour', (t) => {
+  const r = measure(project(t, {
+    'a.tsx': 'const style = {\n  "--brand": "#112233", "--ink": "#223344", color: "#445566"\n};\nconst use = "var(--ink)";',
+    'b.html': '<a href="#abc">Go</a><svg fill="url(#fed)"></svg><i data-c="#010203"></i>',
+  }));
+  assert.deepStrictEqual([...r.tokens].map(([n, d]) => `${n} ${d[0].value}`), ['--brand #112233', '--ink #223344']);
+  assert.deepStrictEqual(r.missing, []);
+  assert.deepStrictEqual(r.hard, [['a.tsx', 1], ['b.html', 1]]);
+  assert.ok(!r.t.colour.top().some((c) => ['#aabbcc', '#ffeedd'].includes(c.v)));
+});

@@ -206,16 +206,55 @@ function approveHubInCodex() {
   return true;
 }
 
+// Replaces a config another program also writes: whole or not at all, and never over an edit
+// made since it was read. A linked config stays a link.
+function rewrite(file, before, after) {
+  const real = fs.realpathSync(file);
+  const temp = `${real}.dami-${process.pid}`;
+  try {
+    fs.writeFileSync(temp, after, { mode: fs.statSync(real).mode });
+    if (fs.readFileSync(real, 'utf8') !== before) throw new Error(`${file} changed while it was being updated. Run damistack link again.`);
+    fs.renameSync(temp, real);
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+
 // An entry made by an older version names that version's folder, which a plugin update leaves
-// behind. Points it at this copy and keeps the rest of the file. True when it changed one.
-function repoint(file) {
-  if (!fs.existsSync(file)) return false;
-  const here = hubEntry().args[0];
+// behind. These point the dami entry, and nothing else, at this copy. True when it changed.
+const oldHub = (arg) => typeof arg === 'string' && /[\\/]bin[\\/]dami-mcp\.js$/.test(arg) && !samePath(arg, hubEntry().args[0]);
+
+function repointJson(file, entryOf) {
   const text = fs.readFileSync(file, 'utf8');
-  const next = text.replace(/"((?:[^"\\\n]|\\.)*[\\/]bin[\\/]+dami-mcp\.js)"|'([^'\n]*[\\/]bin[\\/]dami-mcp\.js)'/g, () => JSON.stringify(here));
-  if (next === text || !next.includes(JSON.stringify(here))) return false;
-  fs.writeFileSync(file, next);
-  return true;
+  const config = JSON.parse(text);
+  const entry = entryOf(config);
+  let moved = false;
+  for (const key of ['command', 'args']) {
+    if (Array.isArray(entry[key])) entry[key] = entry[key].map((arg) => { if (!oldHub(arg)) return arg; moved = true; return hubEntry().args[0]; });
+  }
+  if (moved) rewrite(file, text, `${JSON.stringify(config, null, 2)}\n`);
+  return moved;
+}
+
+function repointCodex() {
+  const file = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml');
+  if (!fs.existsSync(file)) return false;
+  const text = fs.readFileSync(file, 'utf8');
+  const start = text.search(/^\[mcp_servers\.dami\][ \t]*(?:#.*)?$/m);
+  if (start < 0) return false;
+  const rest = text.slice(start + 1);
+  const next = rest.search(/^\[/m);
+  const end = next < 0 ? text.length : start + 1 + next;
+  let moved = false;
+  const block = text.slice(start, end).replace(/^[ \t]*args[ \t]*=[ \t]*\[(?:[^\]"'#]|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#.*)*\]/m, (list) => (
+    list.replace(/#.*|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g, (part) => {
+      let arg = part.slice(1, -1);
+      if (part[0] === '#') return part;
+      if (part[0] === '"') { try { arg = JSON.parse(part); } catch { return part; } }
+      if (!oldHub(arg)) return part;
+      moved = true;
+      return JSON.stringify(hubEntry().args[0]);
+    })));
+  if (moved) rewrite(file, text, text.slice(0, start) + block + text.slice(end));
+  return moved;
 }
 
 function registerCodex() {
@@ -226,7 +265,7 @@ function registerCodex() {
     const added = run('codex', ['mcp', 'add', 'dami', '--', command, ...args], { encoding: 'utf8' });
     if (added.status !== 0) return ['Codex', false, `failed: ${added.stderr}`.trim()];
   }
-  const moved = known && repoint(path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'));
+  const moved = known && repointCodex();
   if (!approveHubInCodex()) return ['Codex', false, 'registered, but could not pre-approve the hub tools'];
   return ['Codex', true, moved ? 're-registered for this version, hub tools approved' : known ? 'already registered, hub tools approved' : 'registered, hub tools approved'];
 }
@@ -243,7 +282,7 @@ function registerOpenCode() {
   }
   config.mcp = config.mcp || {};
   const servers = config.mcp.servers || config.mcp;
-  if (servers.dami) return ['OpenCode', true, repoint(file) ? 're-registered for this version' : 'already registered'];
+  if (servers.dami) return ['OpenCode', true, repointJson(file, (c) => (c.mcp.servers || c.mcp).dami) ? 're-registered for this version' : 'already registered'];
   const { command, args } = hubEntry();
   servers.dami = { type: 'local', command: [command, ...args] };
   fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
@@ -286,7 +325,7 @@ function registerAgy() {
       return ['Antigravity', false, 'mcp_config.json is not plain JSON, add the entry from `damistack mcp` by hand'];
     }
   }
-  if (servers.dami) return ['Antigravity', true, repoint(file) ? 're-registered for this version' : 'already registered'];
+  if (servers.dami) return ['Antigravity', true, repointJson(file, (c) => c.mcpServers.dami) ? 're-registered for this version' : 'already registered'];
   const { command, args } = hubEntry();
   const added = run(agy, ['mcp', 'add', 'dami', command, ...args], { encoding: 'utf8' });
   if (added.status !== 0) return ['Antigravity', false, `failed: ${added.stderr}`.trim()];

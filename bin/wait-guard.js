@@ -223,30 +223,51 @@ function polls(condition) {
   return !/^\(\(|\b(read|getopts)\b/.test(cond);
 }
 
-// sleep as the command that runs, not as an argument (`echo sleep 60`): first in its piece,
-// after a shell keyword, an assignment or a program that runs another. A timeout just before it caps it.
-const SLEEP = new RegExp([
-  /(?:^|[;&|\n(){}`"']|(?<![\w-])(?:do|then|else|elif|if|while|until|time|nohup|command|exec|env|sudo|eval)\s|!\s|(?<!\S)\w+=\S*\s)/,
-  /\s*(?:timeout\s+(?:-[ks]\s+\S+\s+|-\S+\s+)*([\d.]+[smhd]?)\s+)?/,
-  /(?:\/\S*\/)?sleep(?:\s+--)?((?:\s+[\w.]+)+)/,
-].map((r) => r.source).join(''), 'g');
+// What may stand before the command that runs: shell keywords, assignments, and programs
+// that run another one.
+const LEAD = /^\s*(?:(?:do|then|else|elif|if|while|until|time|nohup|command|exec|eval)\s+|(?:env|sudo)\s+(?:-\S+\s+)*|[!{(]\s*|\w+=\S*\s+)/;
+const TIMEOUT = /^\s*timeout\s+(?:(?:-[ks]|--kill-after|--signal)\s+\S+\s+|-\S+\s+)*(\S+)\s+/;
+const SLEEP = /^\s*(?:\/\S*\/)?sleep(?:[ \t]+--)?((?:[ \t]+[\w.]+)+)/;
 
-// The length of each sleep in shell text; `sleep 1m 30s` is one sleep of 90.
-function sleeps(text) {
-  return [...text.matchAll(SLEEP)].map((m) => {
+// One simple command without what stands before it, and the shortest timeout on it.
+function unwrap(piece, cap = Infinity) {
+  let rest = piece;
+  let limit = cap;
+  for (;;) {
+    const timed = TIMEOUT.exec(rest);
+    const lead = timed || LEAD.exec(rest);
+    if (!lead) return { rest, limit };
+    if (timed && !Number.isNaN(seconds(timed[1]))) limit = Math.min(limit, seconds(timed[1]));
+    rest = rest.slice(lead[0].length);
+  }
+}
+
+// How long each sleep that runs may last, in order; `sleep 1m 30s` is one sleep of 90, and
+// a timeout around it, or around the `sh -c` it is in, caps it. Text that only names a
+// sleep, as in `echo sleep 60`, has none.
+function sleeps(text, cap) {
+  return pieces(text).flatMap((piece) => {
+    const { rest, limit } = unwrap(piece, cap);
+    const inner = substitutions(rest).flatMap((s) => sleeps(s[0] === '`' ? s.slice(1, -1) : s.slice(2, -1), limit));
+    const shell = /^\s*(?:\/\S*\/)?(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\w*\s+(["'])([\s\S]*)\1/.exec(rest);
+    if (shell) return [...inner, ...sleeps(shell[2], limit)];
+    const hit = SLEEP.exec(rest);
+    if (!hit) return inner;
     let total = 0;
-    for (const word of m[2].trim().split(/\s+/)) {
+    for (const word of hit[1].trim().split(/[ \t]+/)) {
       const s = seconds(word);
       if (Number.isNaN(s)) break;
       total += s;
     }
-    return m[1] ? Math.min(total, seconds(m[1])) : total;
+    return [...inner, Math.min(total, limit)];
   });
 }
 
+const onlySleeps = (body) => pieces(body).every((piece) => { const { rest } = unwrap(piece); return !rest.trim() || SLEEP.test(rest); });
+
 // Drops the loops whose sleeps are a poll's step. A for loop that does nothing but sleep checks nothing.
 const withoutPolls = (code) => code.replace(/(\bfor\s[^;\n]*[;\n]\s*)?\bdo\b([\s\S]*?)\bdone\b/g, (loop, isFor, body) => (
-  isFor && /^(?:\s|;|sleep\s+[\w.]+)*$/.test(body) ? loop : ' '));
+  isFor && onlySleeps(body) ? body : ' '));
 
 // Returns a reason to refuse, or '' to allow. When the command is ambiguous, allow it.
 function verdict(call) {
@@ -256,7 +277,7 @@ function verdict(call) {
   if (input.run_in_background === true || MONITOR.test(String(input.command || ''))) return '';
   // A generous timeout is only a ceiling: a quick command under timeout 600000 keeps the
   // cache warm, so the timeout alone is never a reason to refuse. Judge the command.
-  const bare = dropHeredocs(String(input.command || '')).replace(/\bsleep(\s+)(['"])([\d.]+[smhd]?)\2/g, 'sleep$1$3');
+  const bare = dropHeredocs(String(input.command || '')).replace(/(?<=\s)(['"])([\d.]+[smhd]?)\1(?=[\s;&|)"']|$)/g, '$2');
   const code = blankData(bare);
   const text = pieces(code).map((piece) => {
     const [lead] = /^\s*(?:(?:do|then|else)\s+|[!{(]\s*)*/.exec(piece);

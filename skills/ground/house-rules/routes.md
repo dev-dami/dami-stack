@@ -7,10 +7,10 @@ Syntax: `a > b` output feeds the next, `[x]` only if needed, `{a, b}` in paralle
 | Route | Composition | Use when |
 |---|---|---|
 | `one-card` | `failing-test-first` > `finish-line` > commit | One piece of agreed work |
-| `idea-to-merge` | `question-tree` + `shared-words` > [`source-trail`, `throwaway-spike`] > `work-chart` > `crew-lead` > `merge-case` > `after-action` | Normal path for anything bigger than a card. Keep interview and chart in one unbroken session; if room runs out, compress at the nearest break |
-| `fog` | `work-chart` (hub) > one card per session: decide = `question-tree` + `shared-words`, probe = `source-trail`, try = `throwaway-spike`, chore = do it or `walk-me-through` > `work-chart` (plan) > `idea-to-merge` from the crew stage | Huge effort, key decisions open. Skipping the final chart throws away the linked detail |
 | `full-stack` | [`question-tree`] > `design-lead` (direction) + `full-slice` (contract) > server and screen in parallel > `design-lead` (judge) > `finish-line` > `merge-case` | A product feature or a new app, from idea to a working, good-looking flow |
 | `look` | `design-lead` > [`throwaway-spike` race] > judge > `finish-line` | Anything people look at, and design system questions |
+| `idea-to-merge` | `question-tree` + `shared-words` > [`source-trail`, `throwaway-spike`] > `work-chart` > `crew-lead` > `merge-case` > `after-action` | Normal path for anything bigger than a card. Keep interview and chart in one unbroken session; if room runs out, compress at the nearest break |
+| `fog` | `work-chart` (hub) > one card per session: decide = `question-tree` + `shared-words`, probe = `source-trail`, try = `throwaway-spike`, chore = do it or `walk-me-through` > `work-chart` (plan) > `idea-to-merge` from the crew stage | Huge effort, key decisions open. Skipping the final chart throws away the linked detail |
 | `bug` | `root-cause-hunt` > `finish-line` > [`after-action`] > [`module-depth` if a seam is missing] | Hard failures |
 | `inbox` | `intake-desk` > `one-card` per work order | Inbound items |
 | `reshape` | `module-depth` (survey) > `question-tree` > `work-chart` | Code keeps resisting change |

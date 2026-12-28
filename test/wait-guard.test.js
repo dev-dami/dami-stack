@@ -165,3 +165,13 @@ test('a for loop that only sleeps is a blind wait; one that checks something is 
   assert.strictEqual(run({ command: 'for i in 1; do sleep 60; done' }).status, 2);
   assert.strictEqual(run({ command: 'for i in 1 2 3; do sleep 60; curl -s localhost && break; done' }).status, 0);
 });
+
+test('sleep is read per command: words before it, lines, quotes, loops and an outer timeout', () => {
+  for (const command of ['echo then sleep 60', 'echo env sleep 60', 'timeout 0.1 sh -c "sleep 60"', 'timeout 200 sh -c "until test -f x; do sleep 60; done"',
+    'sleep 5\nsleep 5', 'git commit -m "wait \'60\' then sleep 90"']) {
+    assert.strictEqual(run({ command }).status, 0, command);
+  }
+  for (const command of ['sleep 1\nsleep 60', 'for i in 1; do /bin/sleep 60; done', 'sleep "30" "30"', "bash -c 'sleep \"70\"'", 'timeout 100 sh -c "sleep 90"', 'sleep 60; tail -n 5 x.log', 'if true; then sleep 60; fi']) {
+    assert.strictEqual(run({ command }).status, 2, command);
+  }
+});

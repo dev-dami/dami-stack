@@ -141,7 +141,7 @@ function inbox({ dir, me }) {
   });
 }
 
-const { busyCap, dropWorktree, headOf, makeWorktree, queue, reap, recover, treeFields, workerEnv } = require('./queue');
+const { busyCap, dropWorktree, headOf, makeWorktree, queue, reap, recover, runRef, treeFields, workerEnv } = require('./queue');
 
 function askPrompt(me, run, message) {
   const minutes = run.timeoutMinutes || 15;
@@ -259,6 +259,12 @@ function ask({ dir, me, cwd }, args) {
   const entry = withLive(dir, (state) => {
     const runs = Object.values(state.runs);
     if (queued) {
+      // A run that asks holds a slot while it waits, so a queue behind it might never move.
+      const caller = me.run || (process.env.DAMI_RUN_REF === runRef(dir, process.env.DAMI_RUN) && process.env.DAMI_RUN);
+      const { busy, cap } = busyCap(state.runs);
+      if (caller && state.runs[caller]?.status === 'running' && busy + queue(state).length >= cap) {
+        throw new Error(`${cap} runs are active, and yours is one of them, so this one could wait for ever. Do the work yourself, or use a subagent of your own.`);
+      }
       if (queue(state).length >= 8) throw new Error('8 runs are already queued. Wait for one with team_run.');
       if (runs.filter((r) => submitted - Number(r.submitted || r.started || 0) < RUN_WINDOW_MS && submitted >= Number(r.submitted || r.started || 0)).length >= MAX_RUNS_PER_WINDOW) throw new Error(`Paused: ${MAX_RUNS_PER_WINDOW} runs in 10 minutes. This brake stops agents starting each other in a loop. Tell the user.`);
       if (process.env.DAMI_HOST_CHECK !== '0' && freeDiskGb() < (process.env.DAMI_MIN_DISK_GB && Number(process.env.DAMI_MIN_DISK_GB) >= 0 ? Number(process.env.DAMI_MIN_DISK_GB) : MIN_FREE_DISK_GB)) throw new Error(`Host disk low. Remove finished worktrees and target dirs, then retry.`);
@@ -471,4 +477,4 @@ const handlers = {
   team_roster: roster, team_send: send, team_inbox: inbox, team_ask: ask, team_run: teamRun, team_host: teamHost, board, lease, note, skills,
 };
 
-module.exports = { STACK, admit, askPrompt, definitions, format, handlers };
+module.exports = { STACK, admit, freeDiskGb, askPrompt, definitions, format, handlers };

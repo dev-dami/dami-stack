@@ -32,7 +32,9 @@ const distance = (a, b) => Math.hypot(...rgb(a).map((v, i) => v - rgb(b)[i]));
 
 // The nested selectors and at-rules around each token definition, outermost first, so a dark
 // theme's override isn't taken for a clash with the light one.
-function scopes(text) {
+function scopes(css) {
+  // Braces and semicolons inside a string, such as content: "{", are not structure.
+  const text = css.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (s) => s.replace(/[{};]/g, ' '));
   const at = [];
   const stack = [];
   let start = 0;
@@ -74,21 +76,29 @@ function measure(root) {
     const styled = STYLE.test(full);
     const line = (i) => text.slice(0, i).split('\n').length;
 
-    const scoped = styled ? scopes(text) : new Map();
-    for (const m of text.matchAll(/(^|[;{\s"'])(--[\w-]+)["']?\s*:\s*([^;}\n]+)/g)) {
-      const start = m.index + m[1].length;
+    // A component's or a page's <style> is CSS too, with a scope of its own per file.
+    const inline = [...text.matchAll(/(<style\b[^>]*>)([\s\S]*?)<\/style>/gi)].map((m) => [m.index + m[1].length, m[2].length]);
+    const css = styled ? text : [...inline].reduceRight((out, [at, n]) => out.slice(0, at) + text.slice(at, at + n) + out.slice(at + n), blank(text));
+    const scoped = scopes(css);
+    if (!styled) for (const [at, scope] of scoped) scoped.set(at, `${file} > ${scope}`);
+    // In code a quoted name has a value that ends at its own quote or comma, not at a semicolon.
+    const TOKEN = /(^|[;{\s])(--[\w-]+)\s*:\s*([^;}\n]+)|(["'])(--[\w-]+)\4\s*:\s*(?:(["'`])([^\n]*?)\6|([^,}\n]+))/g;
+    const found = [...text.matchAll(TOKEN)].map((m) => (m[2] ? { index: m.index + m[1].length, 2: m[2], 3: m[3] } : { index: m.index + 1, 2: m[5], 3: m[7] ?? m[8] }));
+    for (const m of found) {
+      const start = m.index;
       if (!tokens.has(m[2])) tokens.set(m[2], []);
       tokens.get(m[2]).push({ value: m[3].trim().replace(/["'],?$/, ''), at: `${file}:${line(start)}`, scope: scoped.get(start) });
     }
     for (const m of text.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)) if (!used.has(m[1])) used.set(m[1], `${file}:${line(m.index)}`);
 
-    const bare = text.replace(/--[\w-]+["']?\s*:\s*[^;}\n]+/g, blank);
+    const bare = text.replace(TOKEN, blank);
     // In markup and code a hex counts only as a value or a Tailwind arbitrary value, so ids and links stay out.
     const hexes = styled ? /#[0-9a-f]{3,8}\b/gi : /(?<=["'`[\s:(,])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?=["'`\]\s;,)])/gi;
     // An id selector such as #abc is not a colour: in a stylesheet only what follows a colon counts, up to { or ;.
     const isValue = (s, i) => !styled || /:[^;{}]*$/.test(s.slice(Math.max(0, i - 400), i)) && !/^[^;}]*\{/.test(s.slice(i, i + 400));
-    const colours = (s) => [...[...s.matchAll(hexes)].filter((m) => isValue(s, m.index)).map((m) => m[0]).filter((h) => [4, 5, 7, 9].includes(h.length)).map(hex),
-      ...[...s.matchAll(/\b(?:rgba?|hsla?|oklch|oklab)\([^()]*\)/gi)].map((m) => m[0].toLowerCase().replace(/\s+/g, ' '))];
+    const notColour = /\b(?:href|to)\s*[=:]\s*\{?\s*["'`]#[\w-]+["'`]|\burl\(\s*["']?#[\w-]+["']?\s*\)|\b(?:querySelector(?:All)?|closest|matches)\(\s*["'`]#[\w-]+/g;
+    const colours = (raw) => { const s = raw.replace(notColour, blank); return [...[...s.matchAll(hexes)].filter((m) => isValue(s, m.index)).map((m) => m[0]).filter((h) => [4, 5, 7, 9].includes(h.length)).map(hex),
+      ...[...s.matchAll(/\b(?:rgba?|hsla?|oklch|oklab)\([^()]*\)/gi)].map((m) => m[0].toLowerCase().replace(/\s+/g, ' '))]; };
     for (const c of colours(text)) t.colour.add(c, file);
     const loose = colours(bare).length;
     if (loose) hard.set(file, loose);
