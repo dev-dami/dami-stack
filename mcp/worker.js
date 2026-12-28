@@ -7,6 +7,7 @@ const { command, threadLimits, which } = require('./agents');
 const hosts = require('./hosts');
 const { nextId, withState } = require('./store');
 const { capture, killGroup, salvage, withoutRepoEnv } = require('./salvage');
+const { dropWorktree, makeWorktree, releaseLease, startTime, waitTurn } = require('./queue');
 
 const [dir, id] = process.argv.slice(2);
 
@@ -27,13 +28,16 @@ function finish(fields) {
       for (const key of ['commits', 'salvaged', 'error']) if (fields[key] !== undefined && fields[key] !== '') run[key] = fields[key];
       return;
     }
+    // A failed spawn can emit both error and close.
+    if (run.status !== 'running') return;
     Object.assign(run, fields, { ended: Date.now() });
+    delete run.phase;
     const label = `${run.kind} run ${id} ${run.status}`;
     state.messages.push({
       id: nextId(state, 'm'), from: 'hub', to: run.from, at: Date.now(), readBy: [],
       text: `${label}:\n${[run.error, /^BLOCKED:/.test(run.reply || '') ? '' : run.reply].filter(Boolean).join('\n').slice(0, MAX_MESSAGE)}`,
     });
-  });
+  }, 30000);
 }
 
 // A reply that starts with BLOCKED: is the agent saying it could not do the task.
@@ -44,6 +48,15 @@ const blocked = (reply) => (/^BLOCKED:/.test(reply) ? reply.replace(/^BLOCKED:\s
 function clip(text, head = text) {
   const start = stripAnsi(head).trim();
   return blocked(start) === null ? stripAnsi(text).trim().slice(-MAX_REPLY) : start.slice(0, MAX_REPLY);
+}
+
+// How a run that exited 0 ended. A kind whose CLI can exit 0 without an answer parses its own
+// output, and may fail the run; the BLOCKED rule holds for every kind.
+function outcome(text, parsed) {
+  const reply = parsed ? clip(parsed.reply || '') : text;
+  const reason = blocked(reply);
+  const error = [reason === null ? '' : `BLOCKED: ${reason}`, parsed && parsed.error].filter(Boolean).join(' ');
+  return error ? { status: 'failed', reply, error } : { status: 'done', reply };
 }
 
 // After the process group is dead: save what an isolated write run left, then record the end,
@@ -57,83 +70,151 @@ function endRun(run, status, error, reply) {
 }
 
 function main() {
-  const run = withState(dir, (state) => state.runs[id]);
-  const runDir = path.join(dir, 'runs', id);
-  const { args, replyFile, env: kindEnv } = command(run, path.join(runDir, 'reply.txt'));
-  const file = which(run.kind);
-  const script = /\.(cmd|bat)$/i.test(file);
-  const quote = (a) => (/\s/.test(a) ? `"${a}"` : a);
-
-  // The asking session's identity must not leak into the new agent: a child-session marker
-  // turns off its transcript, and a session id or messaging pipe would point at the wrong session.
-  const env = { ...threadLimits(process.env), ...kindEnv, DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id };
-  const inherited = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(CHILD_SESSION|SESSION_|HOST_|MESSAGING_|ENTRYPOINT|TERMINAL_MCP_TOOLS|DESKTOP_)|CLAUDE_AGENT_SDK_)/;
-  Object.keys(env).filter((key) => inherited.test(key)).forEach((key) => { delete env[key]; });
-  // detached makes the child lead its own process group on POSIX, so a stop or timeout can end
-  // its shells and servers too. Windows uses taskkill /T instead.
-  const child = spawn(script ? quote(file) : file, script ? args.map(quote) : args, {
-    cwd: run.cwd, env, shell: script, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
-  });
-  withState(dir, (state) => { state.runs[id].pid = child.pid; });
-
-  const out = capture(path.join(runDir, 'out.txt'));
-  const err = capture(path.join(runDir, 'err.txt'));
-  child.stdout.on('data', (d) => out.add(d));
-  child.stderr.on('data', (d) => err.add(d));
-  child.stdin.on('error', () => {});
-  child.stdin.end(fs.readFileSync(path.join(runDir, 'prompt.md'), 'utf8'));
-
-  let ending = false;
-  const replyText = () => {
-    let fromFile = '';
-    try { if (replyFile) fromFile = fs.readFileSync(replyFile, 'utf8'); } catch { /* none, or not readable: use the output */ }
-    return fromFile ? clip(fromFile) : clip(out.tail(), out.head());
-  };
-  // Ends the group, then saves leftover work: the group must be dead before git reads the tree.
-  const endEarly = async (status, error) => {
-    if (ending) return;
-    ending = true;
-    clearTimeout(timer);
-    clearInterval(stopWatch);
-    const reply = replyText();
-    await killGroup(child);
-    endRun(run, status, error, reply);
-    process.exit(0);
-  };
-
-  const timer = setTimeout(() => endEarly('timed-out', `No reply within ${run.timeoutMinutes} minutes.`), run.timeoutMinutes * 60000);
-
-  // The worker owns the process, so it carries out stops. A stop can arrive before anyone else knows the pid.
-  const stopWatch = setInterval(() => {
-    if (withState(dir, (state) => state.runs[id].status) === 'stopped') endEarly('stopped');
-  }, 1000);
-
-  const settle = () => {
-    clearTimeout(timer);
-    clearInterval(stopWatch);
-  };
-
-  child.on('error', (e) => {
-    settle();
-    finish({ status: 'failed', error: e.message });
-  });
-  child.on('close', (code) => {
-    if (ending) return;
-    // A stop only writes its status; the poll may not have seen it yet. The same path, once.
-    if (withState(dir, (state) => state.runs[id].status) === 'stopped') {
-      if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* none left */ } }
-      endEarly('stopped');
-      return;
+  let run = withState(dir, (state) => {
+    const r = state.runs[id];
+    if (r && r.phase === 'queued') {
+      r.workerPid = process.pid;
+      const st = startTime(process.pid);
+      if (st) r.workerStart = st;
     }
-    settle();
-    // Nothing the agent started may outlive its run.
-    if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* none left */ } }
-    const reply = replyText();
-    const reason = code === 0 ? blocked(reply) : null;
-    if (reason !== null) finish({ status: 'failed', reply, error: `BLOCKED: ${reason}` });
-    else if (code === 0) finish({ status: 'done', reply });
-    else finish({ status: 'failed', reply, error: `Exit ${code}: ${stripAnsi(err.tail() || out.tail()).trim().slice(-1500)}` });
+    return r;
   });
+  if (run.status !== 'running') return;
+  let lease;
+  let leaseTimer;
+  let leaseReleased = false;
+  let child;
+  let unused = () => {}; // takes back a worktree made for an agent that never ran
+  const release = () => {
+    if (leaseReleased) return;
+    leaseReleased = true;
+    clearTimeout(leaseTimer);
+    releaseLease(lease);
+  };
+  // Nothing the agent started may outlive its run.
+  const killRest = () => {
+    if (process.platform === 'win32' || !child || !child.pid) return;
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* none left */ }
+  };
+  try {
+    if (run.phase === 'queued') {
+      const turn = waitTurn(dir, id);
+      if (!turn) return;
+      lease = turn.lease;
+      const origin = run.originalCwd || process.cwd();
+      const made = run.isolate ? makeWorktree(origin, dir, id) : null;
+      if (made) unused = () => dropWorktree(origin, made);
+      const extra = made ? { cwd: made.tree, branch: made.branch } : {};
+      run = withState(dir, (state) => {
+        const r = state.runs[id];
+        if (!r || r.status !== 'running') return null;
+        return Object.assign(r, extra, { phase: 'executing', started: Date.now() });
+      });
+      if (!run) { // stopped in the meantime
+        release();
+        unused();
+        return;
+      }
+    }
+    const runDir = path.join(dir, 'runs', id);
+    const { args, replyFile, env: kindEnv, parse } = command(run, path.join(runDir, 'reply.txt'));
+    const file = which(run.kind);
+    if (!file) throw new Error(`${run.kind} is not installed here.`);
+    const script = /\.(cmd|bat)$/i.test(file);
+    const quote = (a) => (/\s/.test(a) ? `"${a}"` : a);
+    const prompt = fs.readFileSync(path.join(runDir, 'prompt.md'), 'utf8');
+
+    // The asking session's identity must not leak into the new agent: a child-session marker
+    // turns off its transcript, and a session id or messaging pipe would point at the wrong session.
+    const env = { ...threadLimits(process.env), ...kindEnv, DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id };
+    const inherited = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(CHILD_SESSION|SESSION_|HOST_|MESSAGING_|ENTRYPOINT|TERMINAL_MCP_TOOLS|DESKTOP_)|CLAUDE_AGENT_SDK_)/;
+    Object.keys(env).filter((key) => inherited.test(key)).forEach((key) => { delete env[key]; });
+    if (lease) {
+      const live = withState(dir, (state) => state.runs[id]?.status === 'running');
+      if (!live) { release(); return; }
+    }
+    // detached makes the child lead its own process group on POSIX, so a stop or timeout can end
+    // its shells and servers too. Windows uses taskkill /T instead.
+    child = spawn(script ? quote(file) : file, script ? args.map(quote) : args, {
+      cwd: run.cwd, env, shell: script, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
+    });
+    if (child.pid) unused = () => {}; // from here on it may hold the agent's work
+    const agentStart = run.phase === 'executing' && child.pid && startTime(child.pid);
+    withState(dir, (state) => {
+      state.runs[id].pid = child.pid;
+      if (agentStart) state.runs[id].agentStart = agentStart;
+    });
+
+    const out = capture(path.join(runDir, 'out.txt'));
+    const err = capture(path.join(runDir, 'err.txt'));
+    child.stdout.on('data', (d) => out.add(d));
+    child.stderr.on('data', (d) => err.add(d));
+    child.stdin.on('error', () => {});
+    child.stdin.end(prompt);
+
+    let ending = false;
+    const replyText = () => {
+      let fromFile = '';
+      try { if (replyFile) fromFile = fs.readFileSync(replyFile, 'utf8'); } catch { /* none, or not readable: use the output */ }
+      return fromFile ? clip(fromFile) : clip(out.tail(), out.head());
+    };
+    const settle = () => {
+      clearTimeout(timer);
+      clearInterval(stopWatch);
+    };
+    // Ends the group, then saves leftover work: the group must be dead before git reads the tree.
+    const endEarly = async (status, error) => {
+      if (ending) return;
+      ending = true;
+      settle();
+      const parsed = parse && parse(out.all());
+      const reply = parsed && parsed.reply ? clip(parsed.reply) : replyText();
+      await killGroup(child);
+      release();
+      endRun(run, status, error, reply);
+      process.exit(0);
+    };
+    const stopped = (waitMs) => {
+      // A hub lock held for long must not end the worker: the next poll, or finish, sees the stop.
+      try { return withState(dir, (state) => state.runs[id].status, waitMs) === 'stopped'; } catch { return false; }
+    };
+
+    const timer = setTimeout(() => endEarly('timed-out', `No reply within ${run.timeoutMinutes} minutes.`), run.timeoutMinutes * 60000);
+
+    // The worker owns the process, so it carries out stops. A stop can arrive before anyone else knows the pid.
+    const stopWatch = setInterval(() => { if (stopped()) endEarly('stopped'); }, 1000);
+
+    child.on('error', (e) => {
+      ending = true; // a close may follow, and there is nothing to save
+      settle();
+      release();
+      unused();
+      finish({ status: 'failed', error: e.message });
+    });
+    child.on('close', (code) => {
+      if (ending) return;
+      // A stop only writes its status; the poll may not have seen it yet. The same path, once.
+      if (stopped(30000)) {
+        killRest();
+        endEarly('stopped');
+        return;
+      }
+      ending = true;
+      settle();
+      killRest();
+      release();
+      if (code === 0) finish(outcome(replyText(), parse && parse(out.all())));
+      else finish({ status: 'failed', reply: replyText(), error: `Exit ${code}: ${stripAnsi(err.tail() || out.tail()).trim().slice(-1500)}` });
+    });
+    if (lease) {
+      child.once('spawn', () => { leaseTimer = setTimeout(release, 2000); leaseTimer.unref(); });
+    }
+  } catch (err) {
+    killRest();
+    release();
+    unused();
+    throw err;
+  }
 }
 
 // The same run on another machine: send the code up, run there on a worktree, bring the
@@ -148,9 +229,9 @@ function remote() {
   const sha = hosts.pushUp(host, run.localCwd, run.repo, baseRef);
   withState(dir, (state) => { state.runs[id].sent = sha; });
 
-  const { args, env: kindEnv } = command({ ...run, cwd: '@CWD@' }, '@OUT@');
+  const { args, env: kindEnv, parse } = command({ ...run, cwd: '@CWD@' }, '@OUT@');
   const envWords = kindEnv ? ['env', ...Object.entries(kindEnv).map(([k, v]) => `${k}=${v}`)] : [];
-  const arg = (a) => (a === '@OUT@' ? '"$RUNDIR/reply.txt"' : a === '@CWD@' ? '"$WT"' : hosts.q(a));
+  const arg = (a) => (a === '@OUT@' ? '"$RUNDIR/reply.txt"' : a === '@CWD@' ? '"$WT"' : a.split('@CWD@').map(hosts.q).join('"$WT"'));
   const child = hosts.spawnScript(host, hosts.runScriptFor(host, {
     repo: run.repo, id: rid, base: baseRef, branch, write: run.mode === 'write',
     agentLine: [...envWords, run.kind, ...args].map(arg).join(' '),
@@ -190,8 +271,8 @@ function remote() {
   child.on('close', (code) => {
     clearTimeout(timer);
     clearInterval(stopWatch);
-    const reply = clip(out);
-    const fields = { reply };
+    const ended = code === 0 ? outcome(clip(out), parse && parse(out)) : { reply: clip(out) };
+    const fields = { reply: ended.reply, ...(ended.error ? { error: ended.error } : {}) };
     if (code === 0 && run.mode === 'write') {
       try {
         hosts.fetchBack(host, run.localCwd, run.repo, branch, run.branch);
@@ -206,8 +287,7 @@ function remote() {
       }
     }
     cleanup(false);
-    if (code === 0 && !fields.error && blocked(reply) !== null) finish({ status: 'failed', ...fields, error: `BLOCKED: ${blocked(reply)}` });
-    else if (code === 0 && !fields.error) finish({ status: 'done', ...fields });
+    if (code === 0 && !fields.error) finish({ status: 'done', ...fields });
     else if (code === 124) finish({ status: 'timed-out', ...fields, error: `No reply within ${run.timeoutMinutes} minutes.` });
     else finish({ status: 'failed', ...fields, error: fields.error || `Exit ${code}: ${stripAnsi(err).trim().slice(-1500)}` });
   });
