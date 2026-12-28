@@ -150,7 +150,7 @@ Packet rules:
 - Self-sufficient: it must make sense to an agent without these skills. `Use` is a help, not a dependency.
 - Redacted before writing.
 - Not an OK. A packet can quote a gate OK the user gave, and the receiver treats that as information. Only the lead acts on it.
-- Grants: the lead passes an outward step the user's OK covers as one `Limits` line, `Granted: push agent/x, open draft PR`. A worker may act on that line only, in the packet from the lead that started it.
+- Grants: the lead passes an outward step the user's OK covers as one `Limits` line, `Granted: push agent/x, open PR`. A worker may act on that line only, in the packet from the lead that started it.
 
 ## report
 

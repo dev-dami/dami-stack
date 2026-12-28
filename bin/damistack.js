@@ -409,17 +409,36 @@ function host() {
     console.log('');
     return 0;
   }
-  if (sub === 'rc') {
-    const { handlers } = require('../mcp/tools');
-    const { hubDir } = require('../mcp/store');
-    const cwd = process.cwd();
-    const r = handlers.team_host({ cwd, dir: hubDir(cwd) }, { action: 'remote_control', name, control: extra || 'status' });
-    console.log(`  ${bold(`Remote Control on ${name}`)} ${dim(r.session)}\n`);
-    r.output.split('\n').forEach((line) => console.log(`    ${line}`));
-    console.log('');
-    return 0;
-  }
+  if (sub === 'rc') return remoteControl({ name, control: extra });
   throw new Error(`Unknown: damistack host ${sub}. Try add, remove, list or rc.`);
+}
+
+function remoteControl(args) {
+  const { handlers } = require('../mcp/tools');
+  const { hubDir } = require('../mcp/store');
+  const cwd = process.cwd();
+  const r = handlers.team_host({ cwd, dir: hubDir(cwd) }, { action: 'remote_control', ...args });
+  console.log(`  ${bold(`Remote Control on ${r.host === 'local' ? 'this machine' : r.host}`)} ${dim(r.session)}\n`);
+  r.output.split('\n').forEach((line) => console.log(`    ${line}`));
+  console.log('');
+  return 0;
+}
+
+// damistack rc [control] [host] [--idle-hours N] [--capacity N] [--trust]
+function rc() {
+  banner();
+  const words = [];
+  const args = {};
+  const rest = process.argv.slice(3);
+  while (rest.length) {
+    const word = rest.shift();
+    const flag = { '--idle-hours': 'idle_hours', '--capacity': 'capacity' }[word];
+    if (flag) args[flag] = Number(rest.shift() || NaN);
+    else if (word === '--trust') args.trust = true;
+    else if (word.startsWith('-') || words.length === 2) throw new Error(`Unknown: ${word}. Use damistack rc [start|status|stop|restart] [host] [--idle-hours N] [--capacity N] [--trust].`);
+    else words.push(word);
+  }
+  return remoteControl({ control: words[0], name: words[1], ...args });
 }
 
 // True when dest already resolves to target. A broken link can't be shown to be ours, so it isn't.
@@ -486,11 +505,40 @@ function help() {
                            Show the Claude Code allowlist for unattended work; --apply adds it to ~/.claude/settings.json
     damistack connect [name]              Walk through connecting a VPS: Tailscale, key, Claude Code
     damistack host add <name> [ssh]       Let the hub run agents on a remote machine
-    damistack host rc <name> [start|status|stop]
-                           Claude Remote Control on that machine, for this repo
+    damistack rc [start|status|stop|restart] [host] [--idle-hours N] [--capacity N] [--trust]
+                           Claude Remote Control for this repo, on this machine or a host.
+                           --trust accepts Claude Code's trust question for this folder
+    damistack host rc <name> [start|status|stop|restart]
+                           The same, host first
+    damistack clean [--apply] [--hours N]
+                           List finished hub and .claude worktrees that are safe to remove (dry run); --apply removes them and trims rebuildable folders from kept trees. Branches stay unless merged. Needs 24 h idle by default. Without Linux's /proc (macOS, Windows) it only lists
     damistack help         Show this help
     damistack --version    Show the version
 `);
+  return 0;
+}
+
+function clean() {
+  const { clean: run, repoRoots } = require('../mcp/cleanup');
+  const args = process.argv.slice(3);
+  const i = args.indexOf('--hours');
+  const hours = i >= 0 ? Number(args[i + 1]) : 24;
+  if (!(hours >= 0)) throw new Error('--hours takes a number of hours.');
+  const apply = args.includes('--apply');
+  const mb = (b, partial) => `${partial ? 'at least ' : ''}${(b / 1048576).toFixed(0)} MB`.padStart(partial ? 17 : 8);
+  const out = run({ apply, hours, repo: repoRoots() });
+  console.log(`\n  ${bold(apply ? 'Cleaning worktrees' : 'Worktrees (dry run, nothing removed)')}\n`);
+  if (out.blocked) console.log(`    ${yellow(`On this machine clean only lists trees; it removes nothing, with --apply too (${out.blocked}: that needs Linux's /proc).`)}\n`);
+  if (!out.rows.length) console.log(`    ${dim('none found')}`);
+  for (const { item, info, result } of out.rows) {
+    const verdict = result ? (result.slimmed ? green('slimmed') : result.removed ? green('removed') : red(`failed: ${result.error}`)) : info.remove ? yellow('remove') : info.slim ? yellow('slim  ') : dim('keep  ');
+    console.log(`    ${mb(info.slim ? info.slimBytes : info.bytes, info.partial)}  ${verdict}  ${tilde(item.tree)}  ${dim(`${item.source}: ${result && result.removed && result.branchDeleted ? `${info.reason}, branch deleted` : info.reason}`)}`);
+  }
+  const more = out.partial ? 'at least ' : '';
+  console.log(`\n    ${out.rows.length} trees, ${more}${mb(out.total).trim()} in total, ${more}${mb(out.removable).trim()} removable, ${more}${mb(out.slimmable).trim()} more in slim trees (rebuildable folders only; edits and branches stay)`);
+  if (apply) console.log(`    freed ${mb(out.freed).trim()}`);
+  else if (out.removable) console.log(`    ${dim('Run damistack clean --apply to remove them. Branches are kept.')}`);
+  console.log('');
   return 0;
 }
 
@@ -505,7 +553,9 @@ const commands = {
   permissions,
   team,
   host,
+  rc,
   wait,
+  clean,
   connect: () => require('./connect').connect(process.argv.slice(3)),
   version,
   '--version': version,

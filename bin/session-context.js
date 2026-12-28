@@ -3,17 +3,21 @@
 // A hub-started run (DAMI_RUN set) prints nothing: the MCP server gives it the worker card.
 // Otherwise it prints the routing map, the user's standing preferences from ~/.dami/prefs.md,
 // this machine's name, and a restore hint when a WIP checkpoint on HEAD holds work the tree lost.
+// Where TMPDIR is unset it also gives the session a private temp folder (session-tmp.js), hub
+// runs included: an unset $TMPDIR turned $TMPDIR/x into /x [observed].
 // A hook must never break a session, so any missing file prints nothing and exits 0.
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { withoutRepoEnv } = require('../mcp/repo-env');
+const sessionTmp = require('./session-tmp');
 
 const MAP = path.resolve(__dirname, '..', 'skills', 'ground', 'house-rules', 'routing-map.md');
 const PREFS_LIMIT = 1500;
 
 function git(args) {
-  const r = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+  const r = spawnSync('git', args, { encoding: 'utf8', windowsHide: true, env: { ...withoutRepoEnv(), GIT_OPTIONAL_LOCKS: '0' } });
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
@@ -52,5 +56,12 @@ if (!process.env.DAMI_RUN) {
     process.stdout.write(`\nMachine: ${os.hostname()}\n`);
     process.stdout.write(restoreHint());
   } catch { /* no git, no hint */ }
+}
+// Without CLAUDE_ENV_FILE nothing can be exported; open() then only ends the trust in an older folder.
+if (!process.env.TMPDIR && !process.stdin.isTTY) {
+  try {
+    const dir = sessionTmp.open(JSON.parse(fs.readFileSync(0, 'utf8')).session_id, process.env.CLAUDE_ENV_FILE);
+    if (dir) sessionTmp.sweep(dir);
+  } catch { /* TMPDIR stays unset */ }
 }
 process.exitCode = 0;

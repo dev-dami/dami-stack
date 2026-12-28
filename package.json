@@ -1,6 +1,6 @@
 {
   "name": "dami-stack",
-  "version": "3.4.0",
+  "version": "3.5.0",
   "description": "Composable skills and a shared MCP hub so Claude Code, Codex and OpenCode can work as one team.",
   "license": "MIT",
   "author": "Damilare Osibanjo",
@@ -25,7 +25,7 @@
     "dami-stack": "bin/damistack.js"
   },
   "scripts": {
-    "test": "node bin/check-stack.js && node --test test/check-stack.test.js test/checkpoint.test.js test/context-cap.test.js test/hub.test.js test/permissions.test.js test/pr-watch.test.js test/safe-ops-guard.test.js test/session-context.test.js test/show-guard.test.js test/statusline.test.js test/stop-check.test.js test/subagent-context.test.js test/wait-guard.test.js"
+    "test": "node bin/check-stack.js && node --test test/check-stack.test.js test/checkpoint.test.js test/cleanup.test.js test/context-cap.test.js test/hub.test.js test/repo-env.test.js test/salvage.test.js test/permissions.test.js test/pr-watch.test.js test/remote-control.test.js test/safe-ops-guard.test.js test/session-context.test.js test/show-guard.test.js test/statusline.test.js test/stop-check.test.js test/subagent-context.test.js test/wait-guard.test.js"
   },
   "files": [
     ".claude-plugin",
