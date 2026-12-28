@@ -18,8 +18,8 @@ Short or angry feedback is still data. Don't defend, and don't ask what they mea
    | nothing changed | You edited tokens; they wanted arrangement |
 
 3. **Check the size again.** A second complaint about the same screen means the direction failed: change the idea or arrangement, not the values. When they say the earlier version was better, restore it exactly, then apply only the part they asked for.
-4. **Fix the class, not the spot.** Search every screen for the same cause.
+4. **Look for the same cause elsewhere.** Search every screen. Fix those too when they asked for the full process; otherwise name them in the reply and leave them.
 5. **Learn from it,** by the file `learn.md` in this skill.
 6. **Reply in three lines:** what was wrong, what changed, the before and after screenshots.
 
-Done when the cause is named with its place, every screen with that cause is fixed, and the person has the before and the after. Have it judged only when they chose that part.
+Done when the cause is named with its place, every other screen with that cause is fixed or named, and the person has the before and the after. Have it judged only when they chose that part.
