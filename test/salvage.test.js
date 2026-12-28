@@ -88,11 +88,8 @@ async function until(fn, seconds = 40) {
   for (let i = 0; i < seconds * 4; i += 1) { const v = await fn(); if (v) return v; await sleep(250); }
   throw new Error('timed out waiting');
 }
-const runFile = (id, name) => {
-  const root = path.join(tmp, 'hub');
-  const team = fs.readdirSync(root).find((d) => fs.existsSync(path.join(root, d, 'runs', id)));
-  return path.join(root, team || '', 'runs', id, name);
-};
+// From the run's own folder, <hub>/<team>/worktrees/<id>: every test has a run r1 in some team.
+const runFile = (run, name) => path.join(path.resolve(run.folder, '../../runs'), run.id, name);
 const dead = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
 const finished = (hub, id) => until(async () => { const r = await hub.call('team_run', { id }); return r.status !== 'running' && r; });
 
@@ -114,7 +111,7 @@ test('a timed-out isolated write run: group dead, work committed on its branch, 
   assert.deepStrictEqual(git(cwd, 'show', '--name-only', '--format=', run.branch).split('\n'), ['wip.txt']);
   assert.match(run.reply, /started work/);
   assert.doesNotMatch(run.reply, /\x1b/);
-  assert.match(fs.readFileSync(runFile(r.id, 'out.txt'), 'utf8'), /started/);
+  assert.match(fs.readFileSync(runFile(r, 'out.txt'), 'utf8'), /started/);
 });
 
 test('a stopped run streams output to disk, kills its group, keeps status stopped and saves its work', async () => {
@@ -122,7 +119,7 @@ test('a stopped run streams output to disk, kills its group, keeps status stoppe
   const hub = connect(cwd); await hub.ready;
   const pidfile = path.join(tmp, 'pid2');
   const r = await hub.call('team_ask', { to: 'codex', mode: 'write', isolate: true, timeout_minutes: 10, message: `please edit pidfile=${pidfile}` });
-  await until(() => fs.existsSync(runFile(r.id, 'out.txt')) && /started/.test(fs.readFileSync(runFile(r.id, 'out.txt'), 'utf8')) && fs.existsSync(pidfile));
+  await until(() => fs.existsSync(runFile(r, 'out.txt')) && /started/.test(fs.readFileSync(runFile(r, 'out.txt'), 'utf8')) && fs.existsSync(pidfile));
   await hub.call('team_run', { id: r.id, stop: true });
   const run = await until(async () => { const v = await hub.call('team_run', { id: r.id }); return v.salvaged && v; });
   hub.close();
@@ -138,7 +135,7 @@ test('a stop that lands as the agent exits still saves its work, once', async ()
   const hub = connect(cwd); await hub.ready;
   const stopfile = path.join(tmp, 'stopfile2b');
   const r = await hub.call('team_ask', { to: 'codex', mode: 'write', isolate: true, timeout_minutes: 10, message: `please edit stopfile=${stopfile}` });
-  await until(() => fs.existsSync(runFile(r.id, 'out.txt')) && /started/.test(fs.readFileSync(runFile(r.id, 'out.txt'), 'utf8')));
+  await until(() => fs.existsSync(runFile(r, 'out.txt')) && /started/.test(fs.readFileSync(runFile(r, 'out.txt'), 'utf8')));
   await hub.call('team_run', { id: r.id, stop: true });
   fs.writeFileSync(stopfile, '');
   const run = await until(async () => { const v = await hub.call('team_run', { id: r.id }); return v.salvaged && v; }, 10).finally(() => hub.close());
