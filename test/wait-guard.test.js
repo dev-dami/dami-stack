@@ -151,3 +151,17 @@ test('the usual commit-message heredoc inside $( ) stays data', () => {
 test('the refusal suggests 200 s chunks, clear of the 4 minute rule', () => {
   assert.match(run({ command: 'sleep 300' }).stderr, /timeout 200 sh -c/);
 });
+
+test('sleep counts only where it runs, and for as long as it runs', () => {
+  for (const command of ['echo sleep 60', 'git grep sleep 60', 'grep -n sleep 300 a.sh', 'timeout 2 sleep 60']) {
+    assert.strictEqual(run({ command }).status, 0, command);
+  }
+  for (const command of ['sleep "60"', 'sleep -- 60', '/bin/sleep 90', 'X=1 sleep 70', '(sleep 80; ls)', 'bash -c "sleep 70; ls"', 'echo $(sleep 70)']) {
+    assert.strictEqual(run({ command }).status, 2, command);
+  }
+});
+
+test('a for loop that only sleeps is a blind wait; one that checks something is a poll', () => {
+  assert.strictEqual(run({ command: 'for i in 1; do sleep 60; done' }).status, 2);
+  assert.strictEqual(run({ command: 'for i in 1 2 3; do sleep 60; curl -s localhost && break; done' }).status, 0);
+});

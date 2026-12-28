@@ -9,6 +9,7 @@ const SKIP = /^(node_modules|dist|build|out|coverage|vendor|target|public|__snap
 const STYLE = /\.(css|scss|sass|less|pcss)$/i;
 const MAX_BYTES = 1500000;
 const NEAR = 9; // RGB distance under which two colours read as one.
+const MAX_SOLID = 400; // Pairs grow with the square, so only the most used colours are compared.
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -84,7 +85,9 @@ function measure(root) {
     const bare = text.replace(/--[\w-]+["']?\s*:\s*[^;}\n]+/g, blank);
     // In markup and code a hex counts only as a value or a Tailwind arbitrary value, so ids and links stay out.
     const hexes = styled ? /#[0-9a-f]{3,8}\b/gi : /(?<=["'`[\s:(,])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?=["'`\]\s;,)])/gi;
-    const colours = (s) => [...[...s.matchAll(hexes)].map((m) => m[0]).filter((h) => [4, 5, 7, 9].includes(h.length)).map(hex),
+    // An id selector such as #abc is not a colour: in a stylesheet only what follows a colon counts, up to { or ;.
+    const isValue = (s, i) => !styled || /:[^;{}]*$/.test(s.slice(Math.max(0, i - 400), i)) && !/^[^;}]*\{/.test(s.slice(i, i + 400));
+    const colours = (s) => [...[...s.matchAll(hexes)].filter((m) => isValue(s, m.index)).map((m) => m[0]).filter((h) => [4, 5, 7, 9].includes(h.length)).map(hex),
       ...[...s.matchAll(/\b(?:rgba?|hsla?|oklch|oklab)\([^()]*\)/gi)].map((m) => m[0].toLowerCase().replace(/\s+/g, ' '))];
     for (const c of colours(text)) t.colour.add(c, file);
     const loose = colours(bare).length;
@@ -98,12 +101,15 @@ function measure(root) {
       const camel = { fontFamily: 'family', fontSize: 'size', fontWeight: 'weight', borderRadius: 'radius', boxShadow: 'shadow' };
       for (const m of text.matchAll(/\b(fontFamily|fontSize|fontWeight|borderRadius|boxShadow)\s*:\s*(["'`][^"'`\n]+["'`]|[\d.]+)/g)) t[camel[m[1]]].add(m[2].replace(/["'`]/g, ''), file);
       for (const m of text.matchAll(/(?<=["'`\s:])(rounded|shadow|text)(-(?:xs|sm|base|md|lg|xl|[2-9]xl|full|none|\[[^\]\s]+\]))(?=["'`\s])/g)) {
+        // text-[#fafafa] and text-[color:...] are colours, not sizes.
+        if (m[1] === 'text' && m[2][1] === '[' && !/^-\[(?:length:)?(?:[\d.]|calc|clamp|min|max|var)/.test(m[2])) continue;
         t[{ rounded: 'radius', shadow: 'shadow', text: 'size' }[m[1]]].add(m[1] + m[2], file);
       }
     }
   }
 
-  const solid = t.colour.top().filter((c) => /^#[0-9a-f]{6}$/.test(c.v));
+  const plain = t.colour.top().filter((c) => /^#[0-9a-f]{6}$/.test(c.v));
+  const solid = plain.slice(0, MAX_SOLID);
   const near = [];
   solid.forEach((a, i) => solid.slice(i + 1).forEach((b) => { const d = distance(a.v, b.v); if (d < NEAR) near.push({ a, b, d }); }));
   near.sort((x, y) => (y.a.n + y.b.n) - (x.a.n + x.b.n));
@@ -115,7 +121,7 @@ function measure(root) {
     for (const [scope, list] of byScope) if (new Set(list.map((d) => d.value)).size > 1) clash.push({ name, scope, list });
   }
   const missing = [...used].filter(([name]) => !tokens.has(name));
-  return { files: files.length, t, tokens, near, clash, missing, hard: [...hard].sort((a, b) => b[1] - a[1]) };
+  return { files: files.length, skipped: plain.length - solid.length, t, tokens, near, clash, missing, hard: [...hard].sort((a, b) => b[1] - a[1]) };
 }
 
 function report(root, all) {
@@ -124,7 +130,8 @@ function report(root, all) {
   const out = [`${r.files} files, ${r.tokens.size} tokens`];
   const section = (title, rows, n) => {
     if (!rows.length) return;
-    out.push(`\n${title} (${rows.length})`, ...rows.slice(0, cap(n)).map((x) => `  ${x}`));
+    out.push(`\n${title} (${rows.length})`);
+    for (const x of rows.slice(0, cap(n))) out.push(`  ${x}`);
     if (rows.length > cap(n)) out.push(`  ... ${rows.length - n} more, --all shows them`);
   };
   const where = (e) => `${e.n}x in ${e.files.length} file${e.files.length > 1 ? 's' : ''}, ${e.files[0]}`;
@@ -132,6 +139,7 @@ function report(root, all) {
   section('Tokens defined twice in one scope, with different values', r.clash.map((c) => `${c.name} in "${c.scope.slice(0, 60)}": ${c.list.map((d) => `${d.value} (${d.at})`).join(' vs ')}`), 8);
   section('Tokens used, never defined here', r.missing.map(([n, at]) => `${n}  ${at}`), 8);
   section('Colours that read as one', r.near.map((p) => `${p.a.v} ${p.a.n}x ~ ${p.b.v} ${p.b.n}x  (${p.a.files[0]}, ${p.b.files[0]})`), 8);
+  if (r.skipped) out.push(`  (${r.skipped} least used colours were not compared)`);
   section('Files with most hard-coded colours', r.hard.map(([f, n]) => `${f}  ${n}`), 6);
   section('Colours', list(r.t.colour), 12);
   section('Font families', list(r.t.family), 6);

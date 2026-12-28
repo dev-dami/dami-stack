@@ -223,18 +223,30 @@ function polls(condition) {
   return !/^\(\(|\b(read|getopts)\b/.test(cond);
 }
 
+// sleep as the command that runs, not as an argument (`echo sleep 60`): first in its piece,
+// after a shell keyword, an assignment or a program that runs another. A timeout just before it caps it.
+const SLEEP = new RegExp([
+  /(?:^|[;&|\n(){}`"']|(?<![\w-])(?:do|then|else|elif|if|while|until|time|nohup|command|exec|env|sudo|eval)\s|!\s|(?<!\S)\w+=\S*\s)/,
+  /\s*(?:timeout\s+(?:-[ks]\s+\S+\s+|-\S+\s+)*([\d.]+[smhd]?)\s+)?/,
+  /(?:\/\S*\/)?sleep(?:\s+--)?((?:\s+[\w.]+)+)/,
+].map((r) => r.source).join(''), 'g');
+
 // The length of each sleep in shell text; `sleep 1m 30s` is one sleep of 90.
 function sleeps(text) {
-  return [...text.matchAll(/\bsleep((?:\s+[\w.]+)+)/g)].map((m) => {
+  return [...text.matchAll(SLEEP)].map((m) => {
     let total = 0;
-    for (const word of m[1].trim().split(/\s+/)) {
+    for (const word of m[2].trim().split(/\s+/)) {
       const s = seconds(word);
       if (Number.isNaN(s)) break;
       total += s;
     }
-    return total;
+    return m[1] ? Math.min(total, seconds(m[1])) : total;
   });
 }
+
+// Drops the loops whose sleeps are a poll's step. A for loop that does nothing but sleep checks nothing.
+const withoutPolls = (code) => code.replace(/(\bfor\s[^;\n]*[;\n]\s*)?\bdo\b([\s\S]*?)\bdone\b/g, (loop, isFor, body) => (
+  isFor && /^(?:\s|;|sleep\s+[\w.]+)*$/.test(body) ? loop : ' '));
 
 // Returns a reason to refuse, or '' to allow. When the command is ambiguous, allow it.
 function verdict(call) {
@@ -244,7 +256,8 @@ function verdict(call) {
   if (input.run_in_background === true || MONITOR.test(String(input.command || ''))) return '';
   // A generous timeout is only a ceiling: a quick command under timeout 600000 keeps the
   // cache warm, so the timeout alone is never a reason to refuse. Judge the command.
-  const code = blankData(dropHeredocs(String(input.command || '')));
+  const bare = dropHeredocs(String(input.command || '')).replace(/\bsleep(\s+)(['"])([\d.]+[smhd]?)\2/g, 'sleep$1$3');
+  const code = blankData(bare);
   const text = pieces(code).map((piece) => {
     const [lead] = /^\s*(?:(?:do|then|else)\s+|[!{(]\s*)*/.exec(piece);
     return capped(piece.slice(lead.length)) ? `${lead}true` : piece;
@@ -253,7 +266,7 @@ function verdict(call) {
   if (loops.some((m) => polls(m[1]))) return MESSAGE;
   if (sleeps(text).reduce((sum, s) => sum + s, 0) > CHUNK_S) return MESSAGE;
   // A sleep between do and done is a poll's step. A cap doesn't excuse a blind one.
-  return sleeps(code.replace(/\bdo\b[\s\S]*?\bdone\b/g, ' ')).some((s) => s >= BLIND_S) ? BLIND : '';
+  return sleeps(withoutPolls(code)).some((s) => s >= BLIND_S) ? BLIND : '';
 }
 
 if (require.main === module) {

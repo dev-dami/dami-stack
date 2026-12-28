@@ -65,3 +65,20 @@ test('the command prints a bounded report and refuses a missing folder', (t) => 
   assert.match(ok.stdout, /--all shows them/);
   assert.strictEqual(spawnSync(process.execPath, [AUDIT, '/no/such/folder'], { encoding: 'utf8' }).status, 1);
 });
+
+test('an id selector is not a colour, and a Tailwind colour is not a font size', (t) => {
+  const r = measure(project(t, {
+    'a.css': '#abc { color: #fff }\n.x #def, a:hover #fed { background: linear-gradient(#123456, #654321) }',
+    'b.jsx': '<p className="text-[#fafafa] text-[17px] text-sm">x</p>',
+  }));
+  assert.deepStrictEqual(r.t.colour.top().map((c) => c.v).sort(), ['#123456', '#654321', '#fafafa', '#ffffff']);
+  assert.deepStrictEqual(r.t.size.top().map((c) => c.v).sort(), ['text-[17px]', 'text-sm']);
+});
+
+test('hundreds of close colours print in full without failing, and the cut is stated', (t) => {
+  let css = '';
+  for (let i = 0; i < 729; i += 1) css += `.c${i} { color: #${[i % 9, Math.floor(i / 9) % 9, Math.floor(i / 81)].map((v) => (100 + v).toString(16)).join('')} }\n`;
+  const r = spawnSync(process.execPath, [AUDIT, project(t, { 'a.css': css }), '--all'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /329 least used colours were not compared/);
+});
