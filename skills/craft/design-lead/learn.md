@@ -9,10 +9,10 @@ Taste is learned from what a person does with the work. It is never assumed, and
 | They say it as a rule: "always", "never", "I hate" | Record it now |
 | They correct the same thing twice, or in two places | Record it now |
 | They keep one direction over another | Record what set the two apart, if they said or it is the only difference |
-| One correction on one screen | Fix it on that screen. Note it under Decided in `DESIGN.md`, marked `(once)`, if the project has that file, and wait for a second |
+| One correction on one screen | Fix it on that screen. Note it under Decided in `DESIGN.md`, marked `(once)`, if the project has that file, and wait for a second. Until then the existing rule stands, and nobody builds from the note |
 | Silence | Nothing |
 
-Newer beats older. When a signal contradicts a line, replace the line; don't stack both.
+Newer beats older. When a signal strong enough to record contradicts a line, replace the line; don't stack both.
 
 ## Where it goes
 
@@ -39,6 +39,6 @@ Keep Fixed short. A rule nobody can give a reason for belongs under Open.
 ## Done when
 
 - Every signal from this round was recorded, proposed, or left waiting for a second one.
-- No line in `DESIGN.md` disagrees with the live screens, except those listed under Gaps.
+- No line in `DESIGN.md` disagrees with the live screens, except those listed under Gaps or marked `(once)`.
 - Every Fixed line has a reason, and every part names its files.
 - Nothing personal went into a public repo, and no prefs line was written without a yes.

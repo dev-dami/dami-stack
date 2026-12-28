@@ -12,13 +12,14 @@ The person owns the taste, and how much of this process they get. Two failures c
 
 ## Steps
 
-1. **Ask before stepping in.** Look for a standing answer in this order, and take the first you find:
+1. **Ask before stepping in.** Read the request itself first, even when it came through the design command. Then look in `~/.dami/prefs.md`: open the file, because a session may show only its first 1,500 characters. Take the first row that fits:
 
    | Found | Means |
    |---|---|
-   | This request asks for design: the design command, "redesign", "revamp", "design me" | Yes, for this request. All parts, unless they named some |
    | A question about a look or the system | `judge` or `system` alone, whichever answers it. Change nothing |
-   | A complaint about a look | Fix what they named, by `feedback.md`. Run no other part |
+   | A complaint about a look, with no request to redo it | Fix what they named, by `feedback.md`. Run no other part |
+   | An exact edit: "make this darker", "remove that" | That edit, where they named it. Nothing else changes |
+   | This request asks for design: the design command, "redesign", "revamp", "design me" | Yes, for this request. All parts, unless they named some |
    | A `design:` line in prefs, or their own instructions lay out how design work is done | That |
    | `autopilot: on` or `asks: never` in prefs, a worker's packet that names no part, or nobody there to answer | Don't ask. Plain build |
    | None of these | Ask, once |
@@ -29,13 +30,13 @@ The person owns the taste, and how much of this process they get. Two failures c
 
    A **plain build** follows the project's `DESIGN.md` or, without one, the screens already there. It adds no new direction, and gets one look at 390 and 1440 px against the faults in `tells.md`.
 
-   The parts can be used alone or together. Do only the chosen ones, and check only their lines under Done when. When a step names something from a part nobody chose, such as the contract or the direction, use `DESIGN.md` and the live screens in its place:
+   The parts can be used alone or together. Do only the chosen ones, and check only their lines under Done when. When a step names something from a part nobody chose, such as the contract or the direction, use `DESIGN.md` and the live screens in its place. Choosing all parts means every step:
 
    | Part | Steps | Gives |
    |---|---|---|
    | `direction` | 2 to 5 | The reference contract and the five lines |
-   | `build` | 2, 3, 6, 7 | The screen, refined |
-   | `judge` | 3, 8 | A score and a list of faults for work that exists. Report it and stop |
+   | `build` | 2, 3, 6, 7, 9 | The screen, refined and shown |
+   | `judge` | 3, 8 | A score and a list of faults for work that exists. Report it and stop. If they asked for something new, make a plain build first, then judge that |
    | `system` | The file `system.md` | An answer, or a `DESIGN.md` |
 
 2. **Size the change from the user's words.** Doing more than asked is rejected as often as doing less.
