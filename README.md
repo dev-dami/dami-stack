@@ -239,7 +239,7 @@ They read the skills from `~/.agents/skills` and join the hub as an MCP server. 
 
 ## Commands
 
-All 19 are one word, under the plugin's `/dami:` prefix. Skills always contain a hyphen, so the two can't collide.
+All 21 are one word, under the plugin's `/dami:` prefix. Skills always contain a hyphen, so the two can't collide.
 
 | Command | Goes to | For |
 |---|---|---|
@@ -247,6 +247,8 @@ All 19 are one word, under the plugin's `/dami:` prefix. Skills always contain a
 | `/dami:settle` | `question-tree` | Interview on a plan |
 | `/dami:dig` | `source-trail` | Cited investigation |
 | `/dami:spike` | `throwaway-spike` | Throwaway experiment |
+| `/dami:design` | `design-lead` | Design work, or a design system question |
+| `/dami:slice` | `full-slice` | One full-stack feature, table to screen |
 | `/dami:chart` | `work-chart` | Chart and slice |
 | `/dami:build` | route `one-card` | Build one card |
 | `/dami:crew` | `crew-lead` | Run a chart with a team |
@@ -291,6 +293,7 @@ The other blocks fire on their own, or through `/dami:help`.
 | Skill | Job |
 |---|---|
 | `failing-test-first` | Change behaviour through thin red-green steps at public seams |
+| `full-slice` | Ship one user-visible feature through data, server and screen |
 | `root-cause-hunt` | Replace guesses with evidence until the confirmed cause is fixed |
 
 ### crew: run the team
@@ -321,6 +324,7 @@ The other blocks fire on their own, or through `/dami:help`.
 
 | Skill | Job |
 |---|---|
+| `design-lead` | Take a visual request, design system question or complaint to a result the user keeps |
 | `article-workshop` | Turn raw thought into a finished article |
 | `purposeful-tutor` | Teach a topic durably, with the working folder as memory |
 

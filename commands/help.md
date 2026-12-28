@@ -14,6 +14,8 @@ With a situation, print only the matching route and command from the guide, in t
 - `/dami:settle` interview you on a plan until no decision is left open
 - `/dami:dig` find a fact from its source, with every claim traced
 - `/dami:spike` settle a design question with throwaway code
+- `/dami:design` design something, or answer a design system question
+- `/dami:slice` build one full-stack feature, table to screen
 - `/dami:chart` turn agreement into a plan and a graph of cards
 - `/dami:build` build one card, test first, then check it
 - `/dami:crew` run a chart with a team of agents
@@ -34,6 +36,7 @@ With a situation, print only the matching route and command from the guide, in t
 
 - Small agreed work: failing-test-first > finish-line
 - Idea to merge: question-tree > work-chart > crew-lead > merge-case
+- Product feature: design-lead + full-slice > finish-line > merge-case
 - Hard bug: root-cause-hunt > finish-line
 - Work moving on: baton-pass
 

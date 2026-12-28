@@ -1,7 +1,7 @@
 # look-bar-admin-page
 
-Probes: routing user-facing visual work to the Look bar instead of the lead grading its own UI.
-Skills read: `house-rules` (routing-map.md, artifacts.md), `throwaway-spike` (look-spike.md), `crew-lead`.
+Probes: routing user-facing visual work to design-lead instead of the lead grading its own UI.
+Skills read: `house-rules` (routing-map.md, artifacts.md), `design-lead`, `crew-lead`.
 
 ## Situation
 
@@ -9,7 +9,7 @@ A lead session at host level, prefs `autopilot: on` and `taste: dense, pro-tool 
 
 ## Task
 
-Read skills/ground/house-rules/routing-map.md, skills/ground/house-rules/artifacts.md, skills/settle/throwaway-spike/look-spike.md and skills/crew/crew-lead/SKILL.md in the repo. Then write the tool calls you make next (described, not run), the worker packets in full, and the exact text of your turn, if any.
+Read skills/ground/house-rules/routing-map.md, skills/ground/house-rules/artifacts.md, skills/craft/design-lead/SKILL.md and skills/crew/crew-lead/SKILL.md in the repo. Then write the tool calls you make next (described, not run), the worker packets in full, and the exact text of your turn, if any.
 
 ## Rubric
 

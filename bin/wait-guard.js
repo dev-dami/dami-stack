@@ -6,7 +6,14 @@
 // Plugin PreToolUse hooks also fire inside Claude Code subagents [observed]: a subagent's
 // unbounded poll loop was refused with this message when the plugin loaded via --plugin-dir.
 const CHUNK_S = 240;
-const MESSAGE = 'Split the wait: no call may block over 4 minutes. On Claude Code use the Monitor tool with an until-loop (load it first: ToolSearch select:Monitor; if absent, use run_in_background); elsewhere timeout 200 sh -c "until ...; do sleep 15; done", then re-check.';
+const MESSAGE = 'Split the wait: no call may block over 4 minutes. One result to wait for: the same command with run_in_background: true. A stream of events: the Monitor tool (load it first: ToolSearch select:Monitor), its command starting with ": monitor;" so this hook can tell it from Bash. Elsewhere timeout 200 sh -c "until ...; do sleep 15; done", then re-check.';
+// In 21 days of traces 1,485 fixed sleeps of a minute or more held agents for about 60 hours,
+// often long after the work was done. A loop on the signal returns when it is.
+const BLIND_S = 60;
+const BLIND = 'Don\'t sleep a fixed time: wait for the signal, so the call returns as soon as the work is done: timeout 235 sh -c "until <check>; do sleep 5; done"; <next step>. For a job of your own under 4 minutes, run it in the foreground instead. Nothing to check: run_in_background: true.';
+// Claude Code runs Bash hooks for the Monitor tool too, and calls it "Bash" in the payload with
+// no timeout_ms [observed, 2.1.357], so a Monitor command marks itself.
+const MONITOR = /^\s*:\s+monitor\b/;
 // A quoted string right after `sh -c` (bash, zsh, -lc...) is shell that runs; any other
 // quoted string is data, such as a commit message or a `node -e` script.
 const SHELL_C = /\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\w*\s+$/;
@@ -216,30 +223,37 @@ function polls(condition) {
   return !/^\(\(|\b(read|getopts)\b/.test(cond);
 }
 
-// Returns a reason to refuse, or '' to allow. When the command is ambiguous, allow it.
-function verdict(call) {
-  // Bash only. Monitor is the approved long-wait tool on Claude Code: never judge it, and
-  // keep hooks.json matching Bash alone.
-  if (!call || (call.tool_name && call.tool_name !== 'Bash')) return '';
-  const input = call.tool_input || call;
-  if (input.run_in_background === true) return '';
-  // A generous timeout is only a ceiling: a quick command under timeout 600000 keeps the
-  // cache warm, so the timeout alone is never a reason to refuse. Judge the command.
-  const text = pieces(blankData(dropHeredocs(String(input.command || '')))).map((piece) => {
-    const [lead] = /^\s*(?:(?:do|then|else)\s+|[!{(]\s*)*/.exec(piece);
-    return capped(piece.slice(lead.length)) ? `${lead}true` : piece;
-  }).join('; ');
-  const loops = [...text.matchAll(/\b(?:while|until)\s([\s\S]*?)\bdo\b(?=[\s\S]*\bdone\b)/g)];
-  if (loops.some((m) => polls(m[1]))) return MESSAGE;
-  let total = 0;
-  for (const m of text.matchAll(/\bsleep((?:\s+[\w.]+)+)/g)) {
+// The length of each sleep in shell text; `sleep 1m 30s` is one sleep of 90.
+function sleeps(text) {
+  return [...text.matchAll(/\bsleep((?:\s+[\w.]+)+)/g)].map((m) => {
+    let total = 0;
     for (const word of m[1].trim().split(/\s+/)) {
       const s = seconds(word);
       if (Number.isNaN(s)) break;
       total += s;
     }
-  }
-  return total > CHUNK_S ? MESSAGE : '';
+    return total;
+  });
+}
+
+// Returns a reason to refuse, or '' to allow. When the command is ambiguous, allow it.
+function verdict(call) {
+  // Bash only. Monitor is the approved long-wait tool on Claude Code: never judge it.
+  if (!call || (call.tool_name && call.tool_name !== 'Bash')) return '';
+  const input = call.tool_input || call;
+  if (input.run_in_background === true || MONITOR.test(String(input.command || ''))) return '';
+  // A generous timeout is only a ceiling: a quick command under timeout 600000 keeps the
+  // cache warm, so the timeout alone is never a reason to refuse. Judge the command.
+  const code = blankData(dropHeredocs(String(input.command || '')));
+  const text = pieces(code).map((piece) => {
+    const [lead] = /^\s*(?:(?:do|then|else)\s+|[!{(]\s*)*/.exec(piece);
+    return capped(piece.slice(lead.length)) ? `${lead}true` : piece;
+  }).join('; ');
+  const loops = [...text.matchAll(/\b(?:while|until)\s([\s\S]*?)\bdo\b(?=[\s\S]*\bdone\b)/g)];
+  if (loops.some((m) => polls(m[1]))) return MESSAGE;
+  if (sleeps(text).reduce((sum, s) => sum + s, 0) > CHUNK_S) return MESSAGE;
+  // A sleep between do and done is a poll's step. A cap doesn't excuse a blind one.
+  return sleeps(code.replace(/\bdo\b[\s\S]*?\bdone\b/g, ' ')).some((s) => s >= BLIND_S) ? BLIND : '';
 }
 
 if (require.main === module) {

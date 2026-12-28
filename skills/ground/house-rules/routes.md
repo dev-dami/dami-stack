@@ -9,6 +9,8 @@ Syntax: `a > b` output feeds the next, `[x]` only if needed, `{a, b}` in paralle
 | `one-card` | `failing-test-first` > `finish-line` > commit | One piece of agreed work |
 | `idea-to-merge` | `question-tree` + `shared-words` > [`source-trail`, `throwaway-spike`] > `work-chart` > `crew-lead` > `merge-case` > `after-action` | Normal path for anything bigger than a card. Keep interview and chart in one unbroken session; if room runs out, compress at the nearest break |
 | `fog` | `work-chart` (hub) > one card per session: decide = `question-tree` + `shared-words`, probe = `source-trail`, try = `throwaway-spike`, chore = do it or `walk-me-through` > `work-chart` (plan) > `idea-to-merge` from the crew stage | Huge effort, key decisions open. Skipping the final chart throws away the linked detail |
+| `full-stack` | [`question-tree`] > `design-lead` (direction) + `full-slice` (contract) > server and screen in parallel > `design-lead` (judge) > `finish-line` > `merge-case` | A product feature or a new app, from idea to a working, good-looking flow |
+| `look` | `design-lead` > [`throwaway-spike` race] > judge > `finish-line` | Anything people look at, and design system questions |
 | `bug` | `root-cause-hunt` > `finish-line` > [`after-action`] > [`module-depth` if a seam is missing] | Hard failures |
 | `inbox` | `intake-desk` > `one-card` per work order | Inbound items |
 | `reshape` | `module-depth` (survey) > `question-tree` > `work-chart` | Code keeps resisting change |
@@ -44,6 +46,7 @@ When the user asks what exists, give the sets below and the routes that fit thei
 | settle | `work-chart` | Turn agreement or open fog into one durable graph of cards |
 | settle | `intake-desk` | Move inbound reports and requests to one clear outcome each |
 | make | `failing-test-first` | Change behaviour through thin red-green steps at public seams |
+| make | `full-slice` | Ship one user-visible feature through data, server and screen |
 | make | `root-cause-hunt` | Replace guesses with evidence until the confirmed cause is fixed |
 | crew | `crew-lead` | Own a graph or goal and get it finished by a team |
 | crew | `baton-pass` | Move work to the next session, agent, tool or person with the least loss, and pick it up at the other end |
@@ -54,6 +57,7 @@ When the user asks what exists, give the sets below and the routes that fit thei
 | tend | `walk-me-through` | Script the steps only a person can do |
 | tend | `automation-blueprint` | Specify repeated work well enough to delegate |
 | tend | `host-connect` | Connect a VPS or other machine so the hub can hand it runs |
+| craft | `design-lead` | Take a visual request, design system question or complaint to a result the user keeps |
 | craft | `article-workshop` | Turn raw thought into a finished article |
 | craft | `purposeful-tutor` | Teach a topic durably, with the working folder as memory |
 
@@ -69,6 +73,8 @@ Claude Code users can also type a one-word command under the plugin's prefix. Ea
 | `settle` | `question-tree` | Interview on a plan |
 | `dig` | `source-trail` | Cited investigation |
 | `spike` | `throwaway-spike` | Throwaway experiment |
+| `design` | `design-lead` | Design work, or a design system question |
+| `slice` | `full-slice` | One full-stack feature |
 | `chart` | `work-chart` | Chart and slice |
 | `build` | route `one-card` | Build one card |
 | `crew` | `crew-lead` | Run a chart with a team |

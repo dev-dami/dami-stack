@@ -46,13 +46,36 @@ test('plain commands and short sleeps pass, and bad input never blocks', () => {
 test('sleep durations count their units', () => {
   assert.strictEqual(run({ command: 'sleep 5m' }).status, 2);
   assert.strictEqual(run({ command: 'sleep 1h' }).status, 2);
-  assert.strictEqual(run({ command: 'sleep 4m' }).status, 0);
-  assert.strictEqual(run({ command: 'sleep 240' }).status, 0);
+  assert.match(run({ command: 'sleep 4m' }).stderr, /fixed time/);
+  assert.strictEqual(run({ command: 'sleep 59' }).status, 0);
+  assert.strictEqual(run({ command: 'sleep 0.5m' }).status, 0);
+});
+
+test('a blind sleep of a minute or more is refused, and the refusal shows the loop', () => {
+  for (const command of ['sleep 120; tail -n 20 run.log', 'sleep 60', 'sleep 200; echo', "timeout 230 sh -c 'sleep 90; true'; gh pr checks 4", 'git push && sleep 1m 30s && gh pr checks']) {
+    const r = run({ command });
+    assert.strictEqual(r.status, 2, command);
+    assert.match(r.stderr, /until <check>; do sleep 5; done/);
+  }
+});
+
+test('the wait it suggests passes, as do a poll step of a minute and a sleep in the background', () => {
+  assert.strictEqual(run({ command: 'timeout 235 sh -c "until grep -q DONE run.log; do sleep 5; done"; tail -n 20 run.log' }).status, 0);
+  assert.strictEqual(run({ command: 'timeout 235 sh -c "until test -f x; do sleep 60; done"' }).status, 0);
+  assert.strictEqual(run({ command: 'sleep 200; curl -s x', run_in_background: true }).status, 0);
+  assert.strictEqual(run({ command: 'git commit -m "sleep 90 was too long"' }).status, 0);
+});
+
+test('Monitor arrives as Bash with no timeout_ms, so its marked command passes', () => {
+  const loop = 'until grep -q "^exit" red.txt; do sleep 10; done; echo done';
+  assert.match(run({ command: loop, description: 'red run' }).stderr, /": monitor;"/);
+  assert.strictEqual(run({ command: `: monitor; ${loop}`, description: 'red run' }).status, 0);
+  assert.strictEqual(run({ command: `echo ": monitor;"; ${loop}` }).status, 2);
 });
 
 test('a timeout bounds only the command it wraps', () => {
   assert.strictEqual(run({ command: 'timeout 10 true; sleep 300' }).status, 2);
-  assert.strictEqual(run({ command: 'timeout 240 sleep 600' }).status, 0);
+  assert.match(run({ command: 'timeout 240 sleep 600' }).stderr, /fixed time/);
 });
 
 test('a busy poll loop with no sleep is refused', () => {
@@ -127,5 +150,4 @@ test('the usual commit-message heredoc inside $( ) stays data', () => {
 
 test('the refusal suggests 200 s chunks, clear of the 4 minute rule', () => {
   assert.match(run({ command: 'sleep 300' }).stderr, /timeout 200 sh -c/);
-  assert.strictEqual(run({ command: 'timeout 240 sleep 600' }).status, 0);
 });
