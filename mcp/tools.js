@@ -141,7 +141,7 @@ function inbox({ dir, me }) {
   });
 }
 
-const { dropWorktree, headOf, makeWorktree, queue, reap, recover, treeFields } = require('./queue');
+const { dropWorktree, headOf, makeWorktree, queue, reap, recover, treeFields, workerEnv } = require('./queue');
 
 function askPrompt(me, run, message) {
   const minutes = run.timeoutMinutes || 15;
@@ -163,10 +163,9 @@ function askPrompt(me, run, message) {
 
 // withState, after clearing runs that died, so nothing dead is counted or reported as running.
 function withLive(dir, fn) {
-  let lost;
-  const result = withState(dir, (state) => { lost = reap(state); return fn(state); });
-  recover(dir, lost);
-  return result;
+  // Two steps: an ask that is then refused must not undo the clean-up that would make room for it.
+  recover(dir, withState(dir, (state) => reap(state, dir)));
+  return withState(dir, fn);
 }
 
 function waitFor(dir, id, seconds) {
@@ -319,7 +318,7 @@ function ask({ dir, me, cwd }, args) {
     if (!queued) withState(dir, (state) => { state.runs[id] = run; });
 
     const worker = spawn(process.execPath, [path.join(__dirname, 'worker.js'), dir, id], {
-      detached: true, stdio: 'ignore', windowsHide: true,
+      env: workerEnv(), detached: true, stdio: 'ignore', windowsHide: true,
     });
     // The system can refuse it after spawn returned, for want of memory or pids.
     worker.on('error', (error) => {

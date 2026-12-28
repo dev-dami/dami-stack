@@ -7,9 +7,9 @@ const { command, threadLimits, which } = require('./agents');
 const hosts = require('./hosts');
 const { nextId, withState } = require('./store');
 const { capture, killGroup, salvage, withoutRepoEnv } = require('./salvage');
-const { alive, dropWorktree, makeWorktree, releaseLease, startTime, treeFields, waitTurn } = require('./queue');
+const { alive, dropWorktree, leftGroup, makeWorktree, releaseLease, runRef, startTime, treeFields, waitTurn } = require('./queue');
 
-const [dir, id, job] = process.argv.slice(2);
+const [dir, id, job, token] = process.argv.slice(2);
 
 // A GIT_DIR and the like, inherited from the hub's caller, would point the agent's git and the
 // git calls for remote runs at another repo.
@@ -127,7 +127,7 @@ function main() {
 
     // The asking session's identity must not leak into the new agent: a child-session marker
     // turns off its transcript, and a session id or messaging pipe would point at the wrong session.
-    const env = { ...threadLimits(process.env), ...kindEnv, DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id };
+    const env = { ...threadLimits(process.env), ...kindEnv, DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id, DAMI_RUN_REF: runRef(dir, id) };
     const inherited = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(CHILD_SESSION|SESSION_|HOST_|MESSAGING_|ENTRYPOINT|TERMINAL_MCP_TOOLS|DESKTOP_)|CLAUDE_AGENT_SDK_)/;
     Object.keys(env).filter((key) => inherited.test(key)).forEach((key) => { delete env[key]; });
     if (run.phase === 'executing') { // came from the queue, and may be stopped since its turn
@@ -227,7 +227,7 @@ function main() {
 async function recoverRun() {
   const run = withState(dir, (state) => {
     const r = state.runs[id];
-    if (!r || r.phase !== 'executing') return null;
+    if (!r || r.phase !== 'executing' || String(r.recovering) !== token) return null;
     r.workerPid = process.pid;
     r.workerStart = startTime(process.pid) || undefined;
     return r;
@@ -236,14 +236,13 @@ async function recoverRun() {
   const late = Date.now() >= run.started + run.timeoutMinutes * 60000;
   const status = run.status === 'stopped' ? 'stopped' : late ? 'timed-out' : 'failed';
   let error = status === 'timed-out' ? `No reply within ${run.timeoutMinutes} minutes.` : 'Its worker exited before it finished.';
-  const there = run.pid && alive(run.pid);
-  if (there && !run.agentStart) {
+  const mine = run.pid && run.agentStart && alive(run.pid, run.agentStart) ? run.pid : leftGroup(dir, id, run.pid);
+  if (!mine && run.pid && !run.agentStart && alive(run.pid)) {
     // Without a start time the pid may be another program by now, and a live agent's tree is not safe to save.
     finish({ status, error: `${error} Process ${run.pid} may still be its agent; end it by hand. Its folder is ${run.cwd}.` });
     return;
   }
-  // With the leader gone its pid can't be reused while others are left in its group.
-  if (run.pid && (!there || alive(run.pid, run.agentStart))) await killGroup({ pid: run.pid });
+  if (mine) await killGroup({ pid: mine });
   let reply = '';
   try { reply = clip(fs.readFileSync(path.join(dir, 'runs', id, 'reply.txt'), 'utf8')); } catch { /* it wrote none */ }
   endRun(run, status, error, reply);

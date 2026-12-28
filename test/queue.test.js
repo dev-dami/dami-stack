@@ -936,6 +936,67 @@ for (const how of ['stopped', 'timed-out']) {
   });
 }
 
+// A process that outlives its parent, in a group of its own, holding env.
+function stray(env) {
+  const { spawn } = require('node:child_process');
+  const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore', env: { ...process.env, ...env } });
+  child.unref();
+  return child.pid;
+}
+const linux = { skip: process.platform !== 'linux' };
+const executing = (extra) => ({ kind: 'codex', mode: 'read', from: 'lead', status: 'running', phase: 'executing', submitted: Date.now(), started: Date.now(), timeoutMinutes: 1, workerPid: 2 ** 30, ...extra });
+
+test('an agent whose worker died before writing its pid is still found and ended', linux, async (t) => {
+  const h = queueHub(t);
+  const pid = stray({ DAMI_RUN_REF: `${h.ctx.dir}/r1` });
+  withState(h.ctx.dir, (s) => { s.runs.r1 = executing(); });
+  assert.equal(h.run('r1').status, 'running');
+  h.run('r1', true);
+  await until(() => workerGone(pid));
+  await until(() => h.record('r1').phase === undefined);
+  assert.equal(h.record('r1').status, 'stopped');
+});
+
+test('the worker of a run asked for by another run does not carry the asking run\'s mark', () => {
+  const { workerEnv } = require('../mcp/queue');
+  process.env.DAMI_RUN_REF = 'hub/r1';
+  try { assert.equal('DAMI_RUN_REF' in workerEnv(), false); assert.equal(workerEnv().PATH, process.env.PATH); } finally { delete process.env.DAMI_RUN_REF; }
+});
+
+test('a group that took over the pid of a dead agent is left alone', linux, async (t) => {
+  const h = queueHub(t);
+  const pid = stray({ DAMI_RUN_REF: 'another-hub/r1' });
+  t.after(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } });
+  fs.mkdirSync(h.file('runs/r1'), { recursive: true });
+  // isolated makes it a run to recover, though its agent is gone.
+  withState(h.ctx.dir, (s) => { s.runs.r1 = executing({ pid, agentStart: '1', isolated: true, cwd: h.ctx.cwd }); });
+  h.run('r1');
+  await until(() => h.run('r1').status === 'failed');
+  await delay(300);
+  assert.equal(workerGone(pid), false);
+});
+
+test('a recovery that starts late leaves the run to the newer one', async (t) => {
+  const h = queueHub(t);
+  withState(h.ctx.dir, (s) => { s.runs.r1 = executing({ recovering: 2, workerPid: 7 }); });
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'mcp', 'worker.js'), h.ctx.dir, 'r1', 'recover', '1'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(h.record('r1').workerPid, 7);
+  assert.equal(h.record('r1').status, 'running');
+});
+
+test('an ask that is refused still clears the dead run that was in its way', linux, async (t) => {
+  const h = queueHub(t);
+  const pid = stray({ DAMI_RUN_REF: `${h.ctx.dir}/r1` });
+  withState(h.ctx.dir, (s) => { s.runs.r1 = executing({ started: Date.now() - 3600000 }); });
+  process.env.DAMI_QUEUE = '0';
+  process.env.DAMI_HOST_CHECK = '0';
+  assert.throws(() => h.ask(), /active/);
+  await until(() => workerGone(pid));
+  await until(() => h.record('r1').status === 'timed-out');
+  h.run(h.ask(), true);
+});
+
 test('a full queue of dead runs clears on the next ask or look, with no worker left to do it', (t) => {
   const h = queueHub(t);
   fs.writeFileSync(h.file('wait'), '');
