@@ -1,4 +1,4 @@
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { withoutRepoEnv } = require('./repo-env');
@@ -6,12 +6,13 @@ const { nextId, withState } = require('./store');
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-function makeWorktree(cwd, dir, id) {
+// start is the commit the asker was on; a queued run may only get its worktree after that branch has moved.
+function makeWorktree(cwd, dir, id, start) {
   const tree = path.join(dir, 'worktrees', id);
   const branch = `dami/${id}`;
-  const r = spawnSync('git', ['-C', cwd, 'worktree', 'add', '-b', branch, tree], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
+  const r = spawnSync('git', ['-C', cwd, 'worktree', 'add', '-b', branch, tree, ...(start ? [start] : [])], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
   if (r.status !== 0) throw new Error(`Could not create a worktree: ${r.stderr.trim()}`);
-  return { tree, branch };
+  return { tree, branch, start };
 }
 
 // The run fields of a worktree the hub made, whether ask or a queued worker made it. Only a run
@@ -21,10 +22,18 @@ function treeFields({ tree, branch }) {
   return { cwd: tree, branch, ...(head.status === 0 ? { isolated: true, start: head.stdout.trim() } : {}) };
 }
 
+function headOf(cwd) {
+  const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--verify', 'HEAD'], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
+  if (r.status !== 0) throw new Error(`Could not create a worktree: ${r.stderr.trim()}`);
+  return r.stdout.trim();
+}
+
 // Takes back a worktree nothing has run in yet. Git refuses if it holds work.
-function dropWorktree(cwd, { tree, branch }) {
-  spawnSync('git', ['-C', cwd, 'worktree', 'remove', tree], { windowsHide: true, env: withoutRepoEnv() });
-  spawnSync('git', ['-C', cwd, 'branch', '-d', branch], { windowsHide: true, env: withoutRepoEnv() });
+function dropWorktree(cwd, { tree, branch, start }) {
+  const gone = spawnSync('git', ['-C', cwd, 'worktree', 'remove', tree], { windowsHide: true, env: withoutRepoEnv() });
+  // branch -d refuses once the asker's branch no longer holds that commit; this deletes only a branch still at it.
+  const drop = start && gone.status === 0 ? ['update-ref', '-d', `refs/heads/${branch}`, start] : ['branch', '-d', branch];
+  spawnSync('git', ['-C', cwd, ...drop], { windowsHide: true, env: withoutRepoEnv() });
 }
 
 function processStat(pid) {
@@ -80,6 +89,46 @@ function probe(dir, id) {
   }
 }
 
+const NEVER_STARTED = 'Run never started before its queue deadline.';
+
+// Ends queued runs that can no longer happen. Every hub call that reads or adds runs does
+// this, not only waiting workers: with all of those dead, a full queue would never clear.
+// Returns the runs whose worker died with an agent or edits left behind, for recover().
+function reap(state, now = Date.now()) {
+  const lost = [];
+  for (const [id, r] of Object.entries(state.runs)) {
+    if (r.host || !['running', 'stopped'].includes(r.status)) continue;
+    const orphaned = r.workerPid && !alive(r.workerPid, r.workerStart);
+    if (r.phase === 'executing' && orphaned) {
+      const agent = r.pid && alive(r.pid, r.agentStart);
+      // A live agent keeps its slot until its time is up: it may still commit work.
+      if (agent && r.status === 'running' && now < r.started + r.timeoutMinutes * 60000) continue;
+      if (agent || r.isolated) {
+        if (now - (r.recovering || 0) < 30000) continue;
+        r.recovering = now;
+        lost.push(id);
+        continue;
+      }
+    }
+    if (r.status !== 'running') continue;
+    if (r.phase === 'queued') {
+      if (now >= r.deadline) retire(state, r, 'timed-out', NEVER_STARTED, now);
+      else if (r.workerPid ? orphaned : now - r.submitted >= 30000) retire(state, r, 'failed', 'Queued worker exited before starting.', now);
+    } else if (orphaned) retire(state, r, 'failed', 'Worker exited before finishing.', now);
+  }
+  return lost;
+}
+
+// A second worker ends what the first one left running and saves its edits. It is a process
+// of its own because ending a group and saving can outlast the hub call that found the run.
+function recover(dir, ids) {
+  for (const id of ids) {
+    const worker = spawn(process.execPath, [path.join(__dirname, 'worker.js'), dir, id, 'recover'], { detached: true, stdio: 'ignore', windowsHide: true });
+    worker.on('error', () => {}); // tried again by the next reap
+    worker.unref();
+  }
+}
+
 function waitTurn(dir, id) {
   const poll = Number(process.env.DAMI_QUEUE_POLL_MS);
   const pause = (ms) => sleep(poll > 0 ? Math.min(ms, poll) : ms);
@@ -88,22 +137,15 @@ function waitTurn(dir, id) {
       const run = state.runs[id];
       if (!run || run.status !== 'running' || run.phase !== 'queued') return { done: true };
       const now = Date.now();
-      for (const [, r] of Object.entries(state.runs)) {
-        if (r.status !== 'running') continue;
-        if (r.phase === 'queued') {
-          if (now >= r.deadline) retire(state, r, 'timed-out', 'Run never started before its queue deadline.', now);
-          else if (r.workerPid ? !alive(r.workerPid, r.workerStart) : now - r.submitted >= 30000) retire(state, r, 'failed', 'Queued worker exited before starting.', now);
-        } else if (r.workerPid && !alive(r.workerPid, r.workerStart)) {
-          if (r.phase === 'executing' && r.pid && alive(r.pid, r.agentStart)) continue;
-          retire(state, r, 'failed', 'Worker exited before finishing.', now);
-        }
-      }
+      const lost = reap(state, now);
+      if (lost.length) return { lost };
       if (run.status !== 'running' || run.phase !== 'queued') return { done: true };
       const line = queue(state);
       line.forEach((other, index) => { state.runs[other].position = index + 1; });
       const { busy, cap } = busyCap(state.runs);
       return line[0] === id && busy < cap ? { ready: true } : { wait: true };
     });
+    if (result.lost) { recover(dir, result.lost); continue; }
     if (result.done) return null;
     if (result.ready) {
       const admission = probe(dir, id);
@@ -116,6 +158,8 @@ function waitTurn(dir, id) {
         if (!run || run.status !== 'running' || run.phase !== 'queued') return 'done';
         const { busy, cap } = busyCap(state.runs);
         if (queue(state)[0] !== id || busy >= cap) return 'wait';
+        // The probe can outlast the deadline.
+        if (Date.now() >= run.deadline) { retire(state, run, 'timed-out', NEVER_STARTED, Date.now()); return 'done'; }
         run.phase = 'starting';
         return 'started';
       });
@@ -138,4 +182,4 @@ function releaseLease(lease) {
   if (lease) spawnSync('footprint', ['admit', '--json', '--release', lease], { timeout: 500, maxBuffer: 4096, encoding: 'utf8' });
 }
 
-module.exports = { busyCap, dropWorktree, makeWorktree, probe, queue, releaseLease, startTime, treeFields, waitTurn };
+module.exports = { alive, busyCap, dropWorktree, headOf, makeWorktree, probe, queue, reap, recover, releaseLease, startTime, treeFields, waitTurn };

@@ -7,9 +7,9 @@ const { command, threadLimits, which } = require('./agents');
 const hosts = require('./hosts');
 const { nextId, withState } = require('./store');
 const { capture, killGroup, salvage, withoutRepoEnv } = require('./salvage');
-const { dropWorktree, makeWorktree, releaseLease, startTime, treeFields, waitTurn } = require('./queue');
+const { alive, dropWorktree, makeWorktree, releaseLease, startTime, treeFields, waitTurn } = require('./queue');
 
-const [dir, id] = process.argv.slice(2);
+const [dir, id, job] = process.argv.slice(2);
 
 // A GIT_DIR and the like, inherited from the hub's caller, would point the agent's git and the
 // git calls for remote runs at another repo.
@@ -26,6 +26,7 @@ function finish(fields) {
     if (run.status === 'stopped') {
       // A stop keeps its status but still records what was saved from the run's branch.
       for (const key of ['commits', 'salvaged', 'error']) if (fields[key] !== undefined && fields[key] !== '') run[key] = fields[key];
+      delete run.phase; // tells reap that nothing is left to recover
       return;
     }
     // A failed spawn can emit both error and close.
@@ -102,7 +103,7 @@ function main() {
       if (!turn) return;
       lease = turn.lease;
       const origin = run.originalCwd || process.cwd();
-      const made = run.isolate ? makeWorktree(origin, dir, id) : null;
+      const made = run.isolate ? makeWorktree(origin, dir, id, run.base) : null;
       if (made) unused = () => dropWorktree(origin, made);
       const extra = made ? treeFields(made) : {};
       run = withState(dir, (state) => {
@@ -131,7 +132,7 @@ function main() {
     Object.keys(env).filter((key) => inherited.test(key)).forEach((key) => { delete env[key]; });
     if (run.phase === 'executing') { // came from the queue, and may be stopped since its turn
       const live = withState(dir, (state) => state.runs[id]?.status === 'running');
-      if (!live) { release(); unused(); return; }
+      if (!live) { release(); unused(); finish({}); return; }
     }
     // detached makes the child lead its own process group on POSIX, so a stop or timeout can end
     // its shells and servers too. Windows uses taskkill /T instead.
@@ -158,6 +159,11 @@ function main() {
       try { if (replyFile) fromFile = fs.readFileSync(replyFile, 'utf8'); } catch { /* none, or not readable: use the output */ }
       return fromFile ? clip(fromFile) : clip(out.tail(), out.head());
     };
+    // The output comes from another program: a shape its parser does not expect is a failed
+    // run, never a worker that dies and leaves the run marked running.
+    const readReply = () => {
+      try { return parse && parse(out.all()); } catch (e) { return { error: `${run.kind} gave a reply the hub could not read (${e.message}).` }; }
+    };
     const settle = () => {
       clearTimeout(timer);
       clearInterval(stopWatch);
@@ -167,9 +173,9 @@ function main() {
       if (ending) return;
       ending = true;
       settle();
-      const parsed = parse && parse(out.all());
-      const reply = parsed && parsed.reply ? clip(parsed.reply) : replyText();
       await killGroup(child);
+      const parsed = readReply();
+      const reply = parsed && parsed.reply ? clip(parsed.reply) : replyText();
       release();
       endRun(run, status, error, reply);
       process.exit(0);
@@ -203,7 +209,7 @@ function main() {
       settle();
       killRest();
       release();
-      if (code === 0) finish(outcome(replyText(), parse && parse(out.all())));
+      if (code === 0) finish(outcome(replyText(), readReply()));
       else finish({ status: 'failed', reply: replyText(), error: `Exit ${code}: ${stripAnsi(err.tail() || out.tail()).trim().slice(-1500)}` });
     });
     if (lease) {
@@ -215,6 +221,32 @@ function main() {
     unused();
     throw err;
   }
+}
+
+// For a run whose worker died: ends the agent it left behind, saves its edits and records the end.
+async function recoverRun() {
+  const run = withState(dir, (state) => {
+    const r = state.runs[id];
+    if (!r || r.phase !== 'executing') return null;
+    r.workerPid = process.pid;
+    r.workerStart = startTime(process.pid) || undefined;
+    return r;
+  });
+  if (!run) return;
+  const late = Date.now() >= run.started + run.timeoutMinutes * 60000;
+  const status = run.status === 'stopped' ? 'stopped' : late ? 'timed-out' : 'failed';
+  let error = status === 'timed-out' ? `No reply within ${run.timeoutMinutes} minutes.` : 'Its worker exited before it finished.';
+  const there = run.pid && alive(run.pid);
+  if (there && !run.agentStart) {
+    // Without a start time the pid may be another program by now, and a live agent's tree is not safe to save.
+    finish({ status, error: `${error} Process ${run.pid} may still be its agent; end it by hand. Its folder is ${run.cwd}.` });
+    return;
+  }
+  // With the leader gone its pid can't be reused while others are left in its group.
+  if (run.pid && (!there || alive(run.pid, run.agentStart))) await killGroup({ pid: run.pid });
+  let reply = '';
+  try { reply = clip(fs.readFileSync(path.join(dir, 'runs', id, 'reply.txt'), 'utf8')); } catch { /* it wrote none */ }
+  endRun(run, status, error, reply);
 }
 
 // The same run on another machine: send the code up, run there on a worktree, bring the
@@ -296,6 +328,7 @@ function remote() {
 try {
   const { host } = withState(dir, (state) => state.runs[id]);
   if (host) remote();
+  else if (job === 'recover') recoverRun().catch((err) => finish({ status: 'failed', error: err.message }));
   else main();
 } catch (err) {
   finish({ status: 'failed', error: err.message });

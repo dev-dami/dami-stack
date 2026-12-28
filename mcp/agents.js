@@ -127,10 +127,11 @@ const AGY_WRITE = {
 function agyReply(out) {
   let result;
   try { result = JSON.parse(out); } catch { return { error: `agy gave no JSON result: ${out.trim().slice(-500)}` }; }
-  const reply = result.response || '';
+  if (!result || typeof result !== 'object') return { error: `agy gave no JSON result: ${out.trim().slice(-500)}` };
+  const reply = typeof result.response === 'string' ? result.response : '';
   if (result.status && result.status !== 'SUCCESS') return { reply, error: `agy ended ${result.status}: ${result.error || 'no detail'}` };
   if (reply.trim()) return { reply };
-  const denied = (result.denied_actions || []).map((d) => d.action).join(', ');
+  const denied = (Array.isArray(result.denied_actions) ? result.denied_actions : []).map((d) => d && d.action).filter(Boolean).join(', ');
   return { reply, error: denied ? `agy stopped with no reply: it tried a tool with no allow rule (${denied}). Rules: AGY_READ and AGY_WRITE in mcp/agents.js.` : 'agy gave an empty reply.' };
 }
 

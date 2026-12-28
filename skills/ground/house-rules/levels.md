@@ -31,7 +31,7 @@ Levels degrade per move, not as a whole.
 | see team | `team_roster` | own tools, PATH | `herdr agent list` | self |
 | board | `board` | bench `board.md` | bench `board.md` | bench `board.md` |
 | dispatch | `team_ask {to, message: <packet>, mode, isolate, host}`, then `team_run`; or `team_send` to an agent already running | host subagent tool, packet as prompt | new workspace and agent (see Herdr dispatch) | do it next, in order |
-| isolate | `isolate: true` on `team_ask`, which returns a branch | `git worktree add`, or the host's worktree option | `git worktree add`, workspace `--cwd` there | one branch at a time |
+| isolate | `isolate: true` on `team_ask`, which returns its branch and folder; while `folder_ready` is false they do not exist yet | `git worktree add`, or the host's worktree option | `git worktree add`, workspace `--cwd` there | one branch at a time |
 | claim files | `lease` | lead assigns files in `board.md` | same | not needed |
 | hand over code | branch name in the report | branch name in the report | branch name in the report | commit |
 | land | merge the branch | merge the branch | merge the branch | already there |

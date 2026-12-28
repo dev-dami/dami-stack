@@ -907,3 +907,112 @@ test('a caller\'s GIT_DIR sends neither the making nor the dropping of a worktre
   assert.equal(fs.existsSync(made.tree), false);
   assert.equal(git('mine', 'branch', '--list', 'dami/*'), '');
 });
+
+// Leaves a run executing with its worker killed and its agent alive.
+async function orphan(h) {
+  const id = h.ask({ mode: 'write', isolate: true });
+  await until(() => h.events().includes('start ' + id));
+  await until(() => h.record(id).agentStart || process.platform !== 'linux');
+  process.kill(h.record(id).workerPid, 'SIGKILL');
+  await until(() => workerGone(h.record(id).workerPid));
+  return id;
+}
+
+for (const how of ['stopped', 'timed-out']) {
+  test(`a run whose worker died is ${how}: its agent ends and its edits are saved`, { skip: process.platform !== 'linux' }, async (t) => {
+    const h = queueHub(t);
+    const git = busyAgent(h);
+    const id = await orphan(h);
+    const { pid } = h.record(id);
+    assert.equal(h.run(id).status, 'running');
+    if (how === 'timed-out') withState(h.ctx.dir, (s) => { s.runs[id].timeoutMinutes = 0.0001; });
+    h.run(id, how === 'stopped');
+    await until(() => h.run(id).salvaged);
+    assert.equal(h.run(id).status, how);
+    assert.ok(workerGone(pid));
+    assert.ok(workerGone(Number(fs.readFileSync(h.file('grandchild'), 'utf8'))));
+    assert.equal(git('show', `dami/${id}:wip.txt`), 'unfinished');
+    assert.equal(h.record(id).phase, undefined);
+  });
+}
+
+test('a full queue of dead runs clears on the next ask or look, with no worker left to do it', (t) => {
+  const h = queueHub(t);
+  fs.writeFileSync(h.file('wait'), '');
+  const dead = () => withState(h.ctx.dir, (s) => {
+    for (let i = 1; i <= 8; i += 1) {
+      s.runs[`d${i}`] = { kind: 'codex', from: 'lead', status: 'running', phase: 'queued', submitted: Date.now() - 3600000, deadline: Date.now() - 1000, workerPid: 2 ** 30, timeoutMinutes: 1 };
+    }
+  });
+  dead();
+  assert.equal(h.run('d1').status, 'timed-out');
+  dead();
+  const id = h.ask();
+  assert.equal(h.record(id).phase, 'queued');
+  assert.equal(h.record('d8').status, 'timed-out');
+  h.run(id, true);
+});
+
+test('a queued isolated run works from the commit it was asked on, and says where it will work', async (t) => {
+  const h = queueHub(t);
+  const git = busyAgent(h);
+  const asked = git('rev-parse', 'HEAD');
+  fs.writeFileSync(h.file('wait'), '');
+  const view = handlers.team_ask(h.ctx, { to: 'codex', message: 'go', mode: 'write', isolate: true });
+  const later = h.run(view.id);
+  for (const v of [view, later]) {
+    assert.equal(v.branch, `dami/${view.id}`);
+    assert.equal(v.folder, path.join(h.ctx.dir, 'worktrees', view.id));
+    assert.equal(v.folder_ready, false);
+  }
+  git('commit', '-q', '--allow-empty', '-m', 'two');
+  fs.unlinkSync(h.file('wait'));
+  await until(() => h.events().includes('start ' + view.id));
+  assert.equal(h.record(view.id).start, asked);
+  assert.equal(h.run(view.id).folder_ready, undefined);
+  h.run(view.id, true);
+  await until(() => h.run(view.id).salvaged);
+  await until(() => workerGone(h.record(view.id).workerPid));
+});
+
+test('an unused worktree goes with its branch even when the asker has moved to another history', (t) => {
+  const h = queueHub(t);
+  const git = busyAgent(h);
+  const { makeWorktree, dropWorktree } = require('../mcp/queue');
+  const made = makeWorktree(h.ctx.cwd, h.ctx.dir, 'r9', git('rev-parse', 'HEAD'));
+  git('checkout', '-q', '--orphan', 'other');
+  git('commit', '-q', '--allow-empty', '-m', 'unrelated');
+  dropWorktree(h.ctx.cwd, made);
+  assert.equal(fs.existsSync(made.tree), false);
+  assert.equal(git('branch', '--list', 'dami/r9'), '');
+});
+
+test('a probe that outlasts the deadline does not start the run, and gives its lease back', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-late-'));
+  const bin = footprint(`echo "$*" >> "$0.called"\n[ "$3" = --release ] && exit 0\nsleep 0.3\necho '{"v":1,"decision":"start","lease":"late"}'`);
+  withState(dir, (s) => { s.runs.r1 = { kind: 'codex', from: 'lead', status: 'running', phase: 'queued', submitted: Date.now(), deadline: Date.now() + 100, workerPid: process.pid }; });
+  assert.equal(withPath(bin, () => waitTurn(dir, 'r1')), null);
+  assert.equal(withState(dir, (s) => s.runs.r1.status), 'timed-out');
+  assert.match(fs.readFileSync(`${bin}/footprint.called`, 'utf8'), /--release late/);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(bin, { recursive: true, force: true });
+});
+
+test('runs that only wait do not use up the cap of a run that does not queue', (t) => {
+  const h = queueHub(t);
+  fs.writeFileSync(h.file('wait'), '');
+  const waiting = [h.ask(), h.ask()];
+  process.env.DAMI_QUEUE = '0';
+  process.env.DAMI_HOST_CHECK = '0';
+  const id = h.ask();
+  assert.equal(h.record(id).status, 'running');
+  for (const r of [id, ...waiting]) h.run(r, true);
+});
+
+test('agy output of an unexpected shape is an error, never a crash', () => {
+  const { command } = require('../mcp/agents');
+  const { parse } = command({ kind: 'agy', mode: 'read', cwd: '/x' }, '/x/out');
+  for (const out of ['null', '3', '"hi"', '{"response":{}}', '{"response":"","denied_actions":{}}', '{"denied_actions":[null]}']) {
+    assert.ok(parse(out).error, out);
+  }
+});
