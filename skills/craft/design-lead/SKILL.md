@@ -50,6 +50,8 @@ Two failures cause most rejected design work: taking the wrong thing from a refe
 
 8. **Show it, then learn.** Share the screenshots, winner first, with the contract in one line. Lasting preferences the user states go to prefs as `taste:` lines.
 
+**Asked for advice, not a build?** Do steps 1 to 4 and put them in the reply, because the reader can only act on what is written there: what you take and leave from each reference, what stays as it is, the files or selectors to change, and the actual words or values to put in them.
+
 A packet for a design worker carries the contract, the direction, the user's `taste:` lines and the asset paths. The worker owns how to get there. "Tasteful" or "premium" with none of these is an invalid packet.
 
 ## Done when
@@ -60,3 +62,4 @@ A packet for a design worker carries the contract, the direction, the user's `ta
 - An other-kind judge, or the named next rung, scored it 8 or more with no tell left, or the report gives the score and what blocks it.
 - The user has the screenshots, not a server address alone.
 - A question was answered by the finish list in `system.md`.
+- Advice names its take, its leave, what stays, and the places to change.
