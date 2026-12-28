@@ -9,7 +9,7 @@ Taste is learned from what a person does with the work. It is never assumed, and
 | They say it as a rule: "always", "never", "I hate" | Record it now |
 | They correct the same thing twice, or in two places | Record it now |
 | They keep one direction over another | Record what set the two apart, if they said or it is the only difference |
-| One correction on one screen | Fix it there. Note it, and wait for a second |
+| One correction on one screen | Fix it on that screen. Note it under Decided in `DESIGN.md`, marked `(once)`, if the project has that file, and wait for a second |
 | Silence | Nothing |
 
 Newer beats older. When a signal contradicts a line, replace the line; don't stack both.
@@ -17,7 +17,7 @@ Newer beats older. When a signal contradicts a line, replace the line; don't sta
 ## Where it goes
 
 - **True of this project** (its colours, its type, a rule about its screens): the project's `DESIGN.md`, in the same change as the work.
-- **True of this person anywhere:** a `taste:` line for `~/.dami/prefs.md`. Show them the line; their yes adds it.
+- **True of this person anywhere:** a `taste:` line for `~/.dami/prefs.md`. Show them the line; their yes adds it. With no `design:` line there yet, offer one beside it that says how much process they chose, because a `taste:` line alone turns on every part.
 - **How much design process they want:** a `design:` line, the same way.
 
 Write what they want and why, in their terms: "dense tables, because people scan forty rows", not "premium feel". A public repo gets no quotes or names.

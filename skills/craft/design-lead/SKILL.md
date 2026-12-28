@@ -16,13 +16,14 @@ The person owns the taste, and how much of this process they get. Two failures c
 
    | Found | Means |
    |---|---|
-   | They asked for design in this request: the design command, "redesign", "design me", a design question, or a complaint about a look | Yes, for this request. All parts, unless they named some |
+   | They asked for design in this request: the design command, "redesign", "design me", or a complaint about a look | Yes, for this request. All parts, unless they named some |
+   | They asked a question about a look or the system | Yes: `judge` or `system` alone, whichever answers it. Change nothing |
    | `design: full`, `design: <parts>` or `design: off` in prefs | That |
-   | `taste:` lines in prefs | Yes, all parts, to that taste |
+   | `taste:` lines in prefs, and no `design:` line | Yes, all parts, to that taste |
    | `autopilot: on` or `asks: never` in prefs, a worker's packet, or nobody there to answer | Don't ask. Plain build |
    | None of these | Ask, once |
 
-   Ask in one short message, in your own words: do they want the full design process, only some parts of it (name them), or a plain build that matches what is there; and is there anything they love or can't stand the look of. Do the work that isn't visual while you wait. No reply on the look means a plain build. Offer the answer back as one prefs line to keep, so nobody is asked twice.
+   Ask in one short message, in your own words: do they want the full design process, only some parts of it (name them), or a plain build that matches what is there; and is there anything they love or can't stand the look of. Do the work that isn't visual first, then end the turn on this question and wait: it is the one exception to the rule against that. If they answer something else and skip the look, do a plain build. Offer the answer back as one prefs line to keep, so nobody is asked twice.
 
    A **plain build** follows the project's `DESIGN.md` or, without one, the screens already there. It adds no new direction, and gets one look at 390 and 1440 px against the faults in `tells.md`.
 

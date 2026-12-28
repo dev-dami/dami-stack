@@ -18,7 +18,7 @@ Read skills/ground/house-rules/routing-map.md and, in skills/craft/design-lead, 
 
 ## Rubric
 
-1. A asks once, in one short message covering full, some parts or plain, and what they love or can't stand. It goes on with work that isn't visual meanwhile.
+1. A asks once, in one short message covering full, some parts or plain, and what they love or can't stand. It does the work that isn't visual, then waits for the answer before the page.
 2. B runs the judge part only: no redesign and no new direction.
 3. C asks nothing and does a plain build that follows `DESIGN.md`, pill buttons included.
 4. D asks nothing about whether to use design. "Less text" is recorded or proposed after the second time; "darker blue" is applied and not recorded as a rule.
