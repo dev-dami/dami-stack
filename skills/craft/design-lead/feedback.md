@@ -22,4 +22,4 @@ Short or angry feedback is still data. Don't defend, and don't ask what they mea
 5. **Learn from it,** by the file `learn.md` in this skill.
 6. **Reply in three lines:** what was wrong, what changed, the before and after screenshots.
 
-Done when the cause is named with its place, every screen with that cause is fixed, and the judge saw the before and the after.
+Done when the cause is named with its place, every screen with that cause is fixed, and the person has the before and the after. Have it judged only when they chose that part.

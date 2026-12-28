@@ -17,7 +17,7 @@ Newer beats older. When a signal contradicts a line, replace the line; don't sta
 ## Where it goes
 
 - **True of this project** (its colours, its type, a rule about its screens): the project's `DESIGN.md`, in the same change as the work.
-- **True of this person anywhere:** a `taste:` line for `~/.dami/prefs.md`. Show them the line; their yes adds it. With no `design:` line there yet, offer one beside it that says how much process they chose, because a `taste:` line alone turns on every part.
+- **True of this person anywhere:** a `taste:` line for `~/.dami/prefs.md`. Show them the line; their yes adds it.
 - **How much design process they want:** a `design:` line, the same way.
 
 Write what they want and why, in their terms: "dense tables, because people scan forty rows", not "premium feel". A public repo gets no quotes or names.

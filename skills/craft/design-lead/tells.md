@@ -8,8 +8,7 @@ These hold for anyone, whatever their taste.
 
 | Fault | What it looks like | Instead |
 |---|---|---|
-| One pass | Even spacing everywhere, no detail up close, default component states | A refine pass on type, spacing, edges and states |
-| Too many words | Paragraphs explaining what a picture could show | Cut to the limit, then replace a block with an image, clip or live demo |
+| One pass | No detail up close, default component states, spacing nobody chose | A refine pass on type, spacing, edges and states |
 | Stand-in imagery | Grey boxes, icons for products, one photo used twice, a wrong object, a watermark | Real product shots; else one neutral tile, labelled |
 | Out-of-place generated art | Extra fingers, melted text, a style that matches nothing beside it | Real photo, or a generated set in one style |
 | Orphan page | A settings, admin, 404, email or loading screen in an older style | The same tokens and shell on every surface |
@@ -24,6 +23,7 @@ These come from one person's feedback, so they are examples, not rules. A row co
 | Could be a tell | What it looks like | Often better |
 |---|---|---|
 | Template | Centred hero, three equal cards, logo strip, call to action. Any brand could own it | An arrangement that comes from this product's material |
+| Too many words | Paragraphs explaining what a picture could show | Cut to the limit, then replace a block with an image, clip or live demo |
 | Default type | The font every generated site uses, one size step from body to heading | A family that suits the brand, a real jump in scale |
 | Gradient and glow by default | Purple-blue haze, blurred blobs, glass on everything | Colour with a role; light with a source |
 | Pills, badges and emoji as decoration | A capsule above every heading | Plain text, or nothing |
