@@ -726,7 +726,7 @@ test('without the queue too, and its unused worktree goes', async (t) => {
   const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: withoutRepoEnv() });
   git('init', '-q');
   git('commit', '-q', '--allow-empty', '-m', 'one');
-  process.env.DAMI_QUEUE = '';
+  process.env.DAMI_QUEUE = '0';
   process.env.DAMI_HOST_CHECK = '0';
   const node = process.execPath;
   let id;

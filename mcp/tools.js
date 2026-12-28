@@ -234,7 +234,8 @@ function admit(active, probe = { freeMb: os.freemem() / 1048576, load: os.loadav
 }
 
 function ask({ dir, me, cwd }, args) {
-  const queued = process.env.DAMI_QUEUE === '1' && !args.host;
+  // A refused ask cost the lead a turn and often the card: 64 of 138 in 21 days of traces.
+  const queued = process.env.DAMI_QUEUE !== '0' && !args.host;
   const mode = args.mode || 'read';
   if (!KINDS.includes(args.to)) throw new Error(`to must be one of ${KINDS.join(', ')}.`);
   if (queued && !['read', 'write'].includes(mode)) throw new Error('mode must be read or write.');
@@ -263,7 +264,7 @@ function ask({ dir, me, cwd }, args) {
       if (process.env.DAMI_HOST_CHECK !== '0' && freeDiskGb() < (process.env.DAMI_MIN_DISK_GB && Number(process.env.DAMI_MIN_DISK_GB) >= 0 ? Number(process.env.DAMI_MIN_DISK_GB) : MIN_FREE_DISK_GB)) throw new Error(`Host disk low. Remove finished worktrees and target dirs, then retry.`);
       const id = nextId(state, 'r');
       const position = queue(state).length + 1;
-      const run = { kind: args.to, mode, from: me.name, cwd: args.isolate ? null : cwd, originalCwd: cwd, isolate: !!args.isolate, ...(base ? { base, planned: { branch: `dami/${id}`, folder: path.join(dir, 'worktrees', id) } } : {}), status: 'running', phase: 'queued', position, reason: 'waiting for capacity', submitted, deadline: submitted + (Number(process.env.DAMI_QUEUE_MINUTES) > 0 ? Number(process.env.DAMI_QUEUE_MINUTES) : 15) * 60000, timeoutMinutes, ...tuning };
+      const run = { kind: args.to, mode, from: me.name, cwd: args.isolate ? null : cwd, originalCwd: cwd, isolate: !!args.isolate, ...(base ? { base, planned: { branch: `dami/${id}`, folder: path.join(dir, 'worktrees', id) } } : {}), status: 'running', phase: 'queued', position, reason: 'waiting for capacity', submitted, deadline: submitted + (Number(process.env.DAMI_QUEUE_MINUTES) > 0 ? Number(process.env.DAMI_QUEUE_MINUTES) : 30) * 60000, timeoutMinutes, ...tuning };
       state.runs[id] = run;
       return { id, run };
     }

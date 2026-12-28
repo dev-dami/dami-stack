@@ -67,12 +67,12 @@ Never let a helper inherit the lead's model. At host on Claude Code, start the r
 
 | Role | Model | Agent at host |
 |---|---|---|
-| Lead, including its finish-line pass and the message that closes a turn | Opus 5.5, the session model. Never the top-price tier for orchestration or Bash | none |
-| Implementation worker, mechanical card (spec, tests or exact edits given) | DeepSeek V4.1 Flash: `team_ask {to: 'vibe', mode: 'write', isolate: true}`, no model passed. Sonnet 5.5 at medium effort when the card needs Claude-only tools (skills, MCP, deferred tools) or a vibe run failed | none for vibe; else the worker agent, started with `model: sonnet` |
-| Implementation worker, open card (design, taste, unclear cause, cross-module) | Opus 5.5 at medium effort, high for the hardest card | `dami:worker` |
-| Sub-lead (a lead under the top lead) over mechanical cards only: its packets and status replies | Sonnet 5.5 | none |
-| Scout, checker of mechanical claims, chores (run, wait, scrape, fetch, rename) | DeepSeek V4.1 Flash through `team_ask {to: 'vibe'}`: read mode for scouting and checks, write mode for chores that run commands. Sonnet 5.5 when vibe is missing or failed; Haiku 5.5 for pure polling | none for vibe; else `dami:scout`, `dami:checker` |
-| Judge, root cause | Opus 5.5 at high effort. The top tier only for a named card, short-lived: after two failed runs, or when the user names it | `dami:judge` |
+| Lead, including its finish-line pass and the message that closes a turn | Opus, the session model. Never the top-price tier for orchestration or Bash | none |
+| Implementation worker, mechanical card (spec, tests or exact edits given) | DeepSeek V4.1 Flash: `team_ask {to: 'vibe', mode: 'write', isolate: true}`, no model passed. Sonnet at medium effort when the card needs Claude-only tools (skills, MCP, deferred tools) or a vibe run failed | none for vibe; else the worker agent, started with `model: sonnet` |
+| Implementation worker, open card (design, taste, unclear cause, cross-module) | Opus at medium effort, high for the hardest card | `dami:worker` |
+| Sub-lead (a lead under the top lead) over mechanical cards only: its packets and status replies | Sonnet | none |
+| Scout, checker of mechanical claims, chores (run, wait, scrape, fetch, rename) | DeepSeek V4.1 Flash through `team_ask {to: 'vibe'}`: read mode for scouting and checks, write mode for chores that run commands. Sonnet when vibe is missing or failed; Haiku for pure polling | none for vibe; else `dami:scout`, `dami:checker` |
+| Judge, root cause | Opus at high effort. The top tier only for a named card, short-lived: after two failed runs, or when the user names it | `dami:judge` |
 
 Cap effort at xhigh, and raise it one step only with a stated reason.
 
@@ -98,8 +98,8 @@ Plan around these.
 
 | Limit | Value | Consequence |
 |---|---|---|
-| Active runs | 3, or `DAMI_MAX_PARALLEL` if lower | Caps a wave or race at once. A refusal means wait with `team_run`, not fail |
-| Host load | A local run needs 1 GB free and a 1-minute load under 1.5 per core | `Host busy` means wait with `team_run`, not fail. `DAMI_HOST_CHECK=0` turns it off |
+| Active runs | 3, or `DAMI_MAX_PARALLEL` if lower | Caps a wave or race at once. A further local ask queues, up to 8, and starts by itself; `team_run` shows its place. Dispatch the whole wave and wait on the Wake line. `DAMI_QUEUE=0`, or a remote host at its cap, refuses instead: wait, then ask again |
+| Host load | A local run needs 1 GB free and a 1-minute load under 1.5 per core | Until then the run stays queued. `DAMI_HOST_CHECK=0` turns it off |
 | Runs started | 24 per 10 minutes | A loop brake. When hit, stop and tell the user. Never route around it through another level |
 | Run reply | Clipped to the last 20,000 characters | End the final message with the report. Long output goes in a file in the worktree |
 | Inbox copy of a reply | First 3,500 characters | A report under 3,500 arrives whole. Read anything longer with `team_run` |
