@@ -141,7 +141,7 @@ function inbox({ dir, me }) {
   });
 }
 
-const { busyCap, dropWorktree, headOf, makeWorktree, queue, reap, recover, treeFields, workerEnv } = require('./queue');
+const { busyCap, dropWorktree, headOf, makeWorktree, queue, reap, recover, runRef, treeFields, workerEnv } = require('./queue');
 
 function askPrompt(me, run, message) {
   const minutes = run.timeoutMinutes || 15;
@@ -234,12 +234,13 @@ function admit(active, probe = { freeMb: os.freemem() / 1048576, load: os.loadav
 }
 
 function ask({ dir, me, cwd }, args) {
-  const queued = process.env.DAMI_QUEUE === '1' && !args.host;
+  // A refused ask cost the lead a turn and often the card: 64 of 138 in 21 days of traces.
+  const queued = process.env.DAMI_QUEUE !== '0' && !args.host;
   const mode = args.mode || 'read';
   if (!KINDS.includes(args.to)) throw new Error(`to must be one of ${KINDS.join(', ')}.`);
   if (queued && !['read', 'write'].includes(mode)) throw new Error('mode must be read or write.');
   if (queued && args.wait_seconds !== undefined && (!Number.isFinite(args.wait_seconds) || args.wait_seconds < 0)) throw new Error('wait_seconds must be a non-negative number.');
-  if (queued && args.timeout_minutes !== undefined && (!Number.isFinite(args.timeout_minutes) || args.timeout_minutes < 1 || args.timeout_minutes > 60)) throw new Error('timeout_minutes must be between 1 and 60.');
+  if (queued && args.timeout_minutes !== undefined && (!Number.isFinite(args.timeout_minutes) || args.timeout_minutes <= 0 || args.timeout_minutes > 60)) throw new Error('timeout_minutes must be above 0 and at most 60.');
   if (queued && (typeof args.message !== 'string' || !args.message.trim())) throw new Error('message must be a non-empty string.');
   if (queued) for (const key of ['model', 'effort']) {
     if (args[key] !== undefined && !/^[\w.:/[\]-]{1,80}$/.test(String(args[key]))) throw new Error(`${key} holds characters a model name doesn't.`);
@@ -258,12 +259,18 @@ function ask({ dir, me, cwd }, args) {
   const entry = withLive(dir, (state) => {
     const runs = Object.values(state.runs);
     if (queued) {
+      // A run that asks holds a slot while it waits, so a queue behind it might never move.
+      const caller = me.run || (process.env.DAMI_RUN_REF === runRef(dir, process.env.DAMI_RUN) && process.env.DAMI_RUN);
+      const { busy, cap } = busyCap(state.runs);
+      if (caller && state.runs[caller]?.status === 'running' && busy + queue(state).length >= cap) {
+        throw new Error(`${cap} runs are active, and yours is one of them, so this one could wait for ever. Do the work yourself, or use a subagent of your own.`);
+      }
       if (queue(state).length >= 8) throw new Error('8 runs are already queued. Wait for one with team_run.');
       if (runs.filter((r) => submitted - Number(r.submitted || r.started || 0) < RUN_WINDOW_MS && submitted >= Number(r.submitted || r.started || 0)).length >= MAX_RUNS_PER_WINDOW) throw new Error(`Paused: ${MAX_RUNS_PER_WINDOW} runs in 10 minutes. This brake stops agents starting each other in a loop. Tell the user.`);
       if (process.env.DAMI_HOST_CHECK !== '0' && freeDiskGb() < (process.env.DAMI_MIN_DISK_GB && Number(process.env.DAMI_MIN_DISK_GB) >= 0 ? Number(process.env.DAMI_MIN_DISK_GB) : MIN_FREE_DISK_GB)) throw new Error(`Host disk low. Remove finished worktrees and target dirs, then retry.`);
       const id = nextId(state, 'r');
       const position = queue(state).length + 1;
-      const run = { kind: args.to, mode, from: me.name, cwd: args.isolate ? null : cwd, originalCwd: cwd, isolate: !!args.isolate, ...(base ? { base, planned: { branch: `dami/${id}`, folder: path.join(dir, 'worktrees', id) } } : {}), status: 'running', phase: 'queued', position, reason: 'waiting for capacity', submitted, deadline: submitted + (Number(process.env.DAMI_QUEUE_MINUTES) > 0 ? Number(process.env.DAMI_QUEUE_MINUTES) : 15) * 60000, timeoutMinutes, ...tuning };
+      const run = { kind: args.to, mode, from: me.name, cwd: args.isolate ? null : cwd, originalCwd: cwd, isolate: !!args.isolate, ...(base ? { base, planned: { branch: `dami/${id}`, folder: path.join(dir, 'worktrees', id) } } : {}), status: 'running', phase: 'queued', position, reason: 'waiting for capacity', submitted, deadline: submitted + (Number(process.env.DAMI_QUEUE_MINUTES) > 0 ? Number(process.env.DAMI_QUEUE_MINUTES) : 30) * 60000, timeoutMinutes, ...tuning };
       state.runs[id] = run;
       return { id, run };
     }
@@ -470,4 +477,4 @@ const handlers = {
   team_roster: roster, team_send: send, team_inbox: inbox, team_ask: ask, team_run: teamRun, team_host: teamHost, board, lease, note, skills,
 };
 
-module.exports = { STACK, admit, askPrompt, definitions, format, handlers };
+module.exports = { STACK, admit, freeDiskGb, askPrompt, definitions, format, handlers };

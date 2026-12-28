@@ -140,7 +140,7 @@ If key-only ssh already works, `damistack host add vps` registers the machine wi
 
 After that, `team_ask` with `host: "vps"` runs the agent there. Your working folder goes up with git, uncommitted edits and new files included, minus what `.gitignore` leaves out. The agent works on its own worktree in `~/dami` on the host. In write mode its commit comes back here as a branch such as `dami/vps-r3`, and your own tree and index are never touched. The remote worktree is removed when the run ends.
 
-Set `DAMI_QUEUE=1` to queue local runs when the machine is busy; `DAMI_QUEUE_MINUTES` sets the queue deadline (default 15). `footprint` is optional: when it is on the PATH it decides when there is room for the next run, and `DAMI_FOOTPRINT=0` ignores it. Without it the built-in memory and load check decides.
+When the machine is busy or 3 runs are active, a local run waits its turn; `DAMI_QUEUE_MINUTES` sets the queue deadline (default 30), and `DAMI_QUEUE=0` refuses it instead. `footprint` is optional: when it is on the PATH it decides when there is room for the next run, and `DAMI_FOOTPRINT=0` ignores it. Without it the built-in memory and load check decides.
 
 Remote Control on the host lets you drive sessions there from claude.ai/code or the Claude app:
 
@@ -239,7 +239,7 @@ They read the skills from `~/.agents/skills` and join the hub as an MCP server. 
 
 ## Commands
 
-All 19 are one word, under the plugin's `/dami:` prefix. Skills always contain a hyphen, so the two can't collide.
+All 21 are one word, under the plugin's `/dami:` prefix. Skills always contain a hyphen, so the two can't collide.
 
 | Command | Goes to | For |
 |---|---|---|
@@ -247,6 +247,8 @@ All 19 are one word, under the plugin's `/dami:` prefix. Skills always contain a
 | `/dami:settle` | `question-tree` | Interview on a plan |
 | `/dami:dig` | `source-trail` | Cited investigation |
 | `/dami:spike` | `throwaway-spike` | Throwaway experiment |
+| `/dami:design` | `design-lead` | Design work, or a design system question |
+| `/dami:slice` | `full-slice` | One full-stack feature, table to screen |
 | `/dami:chart` | `work-chart` | Chart and slice |
 | `/dami:build` | route `one-card` | Build one card |
 | `/dami:crew` | `crew-lead` | Run a chart with a team |
@@ -291,6 +293,7 @@ The other blocks fire on their own, or through `/dami:help`.
 | Skill | Job |
 |---|---|
 | `failing-test-first` | Change behaviour through thin red-green steps at public seams |
+| `full-slice` | Ship one user-visible feature through data, server and screen |
 | `root-cause-hunt` | Replace guesses with evidence until the confirmed cause is fixed |
 
 ### crew: run the team
@@ -321,6 +324,7 @@ The other blocks fire on their own, or through `/dami:help`.
 
 | Skill | Job |
 |---|---|
+| `design-lead` | Take a visual request, design system question or complaint to a result the user keeps |
 | `article-workshop` | Turn raw thought into a finished article |
 | `purposeful-tutor` | Teach a topic durably, with the working folder as memory |
 
@@ -354,7 +358,7 @@ It uses your normal Herdr session. Set `DAMISTACK_SESSION` to use another.
 
 `damistack status` shows which agent kinds a run can start.
 
-`damistack link` points `~/.agents/skills/<skill>` at each skill folder, with directory junctions on Windows, so no admin rights are needed. It never overwrites anything. A name already taken by something that isn't ours is skipped and reported. It is optional: leave it alone if you place skills there another way.
+`damistack link` points `~/.agents/skills/<skill>` at each skill folder, with directory junctions on Windows, so no admin rights are needed. Run it again after a plugin update: links and hub entries made by an older version move to this one, and until then those agents keep using the old version. Nothing else is overwritten. A name already taken by something that isn't ours is skipped and reported. It is optional: leave it alone if you place skills there another way.
 
 ## Working on the stack
 

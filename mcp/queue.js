@@ -113,7 +113,12 @@ function probe(dir, id) {
     const r = spawnSync('footprint', ['admit', '--json', '--pid', String(process.pid), '--id', `${dir}/${id}`], { timeout: 500, maxBuffer: 4096, encoding: 'utf8' });
     try {
       const answer = r.status === 0 && JSON.parse(r.stdout);
-      if (answer && answer.v === 1 && answer.decision === 'start') return { start: true, lease: answer.lease };
+      if (answer && answer.v === 1 && answer.decision === 'start') {
+        // footprint knows nothing of the hub's own disk floor, and space may have gone while the run waited.
+        const { admit, freeDiskGb } = require('./tools');
+        try { admit(0, { freeMb: Infinity, load: 0, cpus: 1, diskGb: freeDiskGb() }); } catch { releaseLease(answer.lease); return { start: false, reason: 'disk', delay: 2000 }; }
+        return { start: true, lease: answer.lease };
+      }
       if (answer && answer.v === 1 && answer.decision === 'wait') return { start: false, reason: answer.reason, delay: answer.retry_ms || 2000 };
     } catch { /* use the local check */ }
   }

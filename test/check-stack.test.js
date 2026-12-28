@@ -53,7 +53,7 @@ test('a checker on opus fails on model routing', () => {
 });
 
 test('a Models table row that drifts from the agent map fails', () => {
-  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/levels.md', /\| Opus 5\.5 at medium effort, high for the hardest card \|/, '| Sonnet 5.5 |'));
+  const r = checkWith((dir) => rewrite(dir, 'skills/ground/house-rules/levels.md', /\| Opus at medium effort, high for the hardest card \|/, '| Sonnet |'));
   assert.strictEqual(r.status, 1);
   assert.match(r.stderr, /levels\.md: the row for dami:worker must name Opus/);
 });

@@ -418,14 +418,31 @@ test('a crashing agent reports failure with its error', async () => {
   a.close();
 });
 
-test('a run can be stopped, and active runs are capped', async () => {
-  const a = connect('claude-code');
+test('a run can be stopped, and with the queue off active runs are capped', async () => {
+  const a = connect('claude-code', tmp, { DAMI_QUEUE: '0' });
   await a.ready;
   const runs = [];
   for (let i = 0; i < 3; i += 1) runs.push(await a.call('team_ask', { to: 'codex', message: 'please hang' }));
   const refused = await a.call('team_ask', { to: 'codex', message: 'one too many' });
   assert.match(refused.error, /3 runs are active/);
   for (const r of runs) assert.strictEqual((await a.call('team_run', { id: r.id, stop: true })).status, 'stopped');
+  a.close();
+});
+
+test('by default a run over the cap waits its turn instead of being refused', async () => {
+  const a = connect('claude-code');
+  await a.ready;
+  const runs = [];
+  for (let i = 0; i < 4; i += 1) runs.push(await a.call('team_ask', { to: 'codex', message: 'please hang' }));
+  assert.ok(runs.every((r) => r.status === 'running'));
+  const phase = async (id) => (await a.call('team_run', { id })).phase;
+  const until = async (id, want) => { for (let i = 0; i < 150 && (await phase(id)) !== want; i += 1) await new Promise((r) => { setTimeout(r, 100); }); return phase(id); };
+  for (const r of runs.slice(0, 3)) assert.strictEqual(await until(r.id, undefined), undefined);
+  assert.strictEqual(await phase(runs[3].id), 'queued');
+  await a.call('team_run', { id: runs[0].id, stop: true });
+  assert.strictEqual(await until(runs[3].id, undefined), undefined);
+  assert.strictEqual((await a.call('team_run', { id: runs[3].id })).status, 'running');
+  for (const r of runs.slice(1)) assert.strictEqual((await a.call('team_run', { id: r.id, stop: true })).status, 'stopped');
   a.close();
 });
 
@@ -501,7 +518,8 @@ test('notes are found by the file they are pinned to', async () => {
 test('skills are listed and read, and cannot escape their folder', async () => {
   const a = connect('codex-mcp-client');
   await a.ready;
-  assert.strictEqual((await a.call('skills')).skills.length, 22);
+  const listed = require('../.claude-plugin/plugin.json').skills.length;
+  assert.strictEqual((await a.call('skills')).skills.length, listed);
   assert.match((await a.call('skills', { name: 'finish-line' })).text, /# Finish line/i);
   assert.match((await a.call('skills', { name: 'finish-line', file: '../../../package.json' })).error, /outside the skill/);
   a.close();

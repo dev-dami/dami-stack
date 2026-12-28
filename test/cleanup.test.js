@@ -458,24 +458,29 @@ test('the sweep stops at its time budget and never throws', () => {
   assert.doesNotThrow(() => cleanup.sweep(path.join(tmp, 'no-such-hub'), { spawnFn: () => { throw new Error('no spawn'); } }));
 });
 
-test('a sweep that throws does not fail the ask', () => {
+for (const queue of ['1', '0']) test(`a sweep that throws does not fail the ask (DAMI_QUEUE=${queue})`, () => {
   const r = repo();
   const bin = path.join(tmp, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\ncat >/dev/null\necho hi\n', { mode: 0o755 });
-  const saved = { PATH: process.env.PATH, HOST: process.env.DAMI_HOST_CHECK };
+  const saved = { PATH: process.env.PATH, HOST: process.env.DAMI_HOST_CHECK, QUEUE: process.env.DAMI_QUEUE };
   process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
   process.env.DAMI_HOST_CHECK = '0';
+  process.env.DAMI_QUEUE = queue;
   const real = live.sweep;
-  live.sweep = () => { throw new Error('sweep exploded'); };
+  let sweeps = 0;
+  live.sweep = () => { sweeps += 1; throw new Error('sweep exploded'); };
   try {
     const { handlers } = require('../mcp/tools');
     const { hubDir } = require('../mcp/store');
     const view = handlers.team_ask({ dir: hubDir(r), me: { name: 'me' }, cwd: r }, { to: 'codex', mode: 'write', isolate: true, message: 'hi' });
     assert.strictEqual(view.status, 'running');
-    assert.ok(fs.existsSync(view.folder));
+    assert.strictEqual(sweeps, 1);
+    // A queued run makes its worktree when its turn comes.
+    if (queue === '0') assert.ok(fs.existsSync(view.folder));
   } finally {
     live.sweep = real;
+    if (saved.QUEUE === undefined) delete process.env.DAMI_QUEUE; else process.env.DAMI_QUEUE = saved.QUEUE;
     process.env.PATH = saved.PATH;
     if (saved.HOST === undefined) delete process.env.DAMI_HOST_CHECK; else process.env.DAMI_HOST_CHECK = saved.HOST;
   }

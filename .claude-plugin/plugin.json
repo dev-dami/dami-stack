@@ -1,6 +1,6 @@
 {
   "name": "dami",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "description": "A multi-agent operating system of composable skills for Claude Code, Codex and OpenCode.",
   "author": {
     "name": "Damilare Osibanjo"
@@ -17,6 +17,7 @@
     "./skills/settle/work-chart",
     "./skills/settle/intake-desk",
     "./skills/make/failing-test-first",
+    "./skills/make/full-slice",
     "./skills/make/root-cause-hunt",
     "./skills/crew/crew-lead",
     "./skills/crew/baton-pass",
@@ -27,6 +28,7 @@
     "./skills/tend/walk-me-through",
     "./skills/tend/automation-blueprint",
     "./skills/tend/host-connect",
+    "./skills/craft/design-lead",
     "./skills/craft/article-workshop",
     "./skills/craft/purposeful-tutor"
   ],

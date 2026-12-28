@@ -5,13 +5,14 @@ Skills fire on the work's state, unprompted; each artifact feeds the next. Rules
 ## Routes
 - Small agreed work: failing-test-first > finish-line > commit
 - Idea to merge: question-tree > work-chart > crew-lead > merge-case > after-action
-- Huge, open effort: work-chart hub, one card a session
+- Huge, open effort: work-chart hub
 - Improve, optimise, polish, fix-all, until-good: crew-lead race loop
-- User-facing visual or UI: throwaway-spike Look bar (scout refs, other-kind judge); the lead never self-grades a visual
+- Anything people look at, or a design system question: design-lead; an other-kind judge scores it, never the lead
+- Feature across data, server and screen: full-slice
 - Hard bug: root-cause-hunt > finish-line > after-action if it was costly
 - Inbound issues: intake-desk, then small work per order
 - Stubborn code: module-depth survey > question-tree > work-chart
-- Same mistake twice: after-action > repo-fitting (mechanical) or agent-prose (judgement)
+- Same mistake twice: after-action
 - Work moving anywhere, or a packet received: baton-pass
 - Work on the user's VPS or another machine: host-connect
 Beneath all routes: shared-words for domain language, module-depth for code shape, agent-prose for anything an agent reads. Unsure what fits: routes.md in `house-rules`. Open a skill before describing it.
@@ -25,7 +26,7 @@ Beneath all routes: shared-words for domain language, module-depth for code shap
 - Evidence: label claims [observed], [reported], [simulated], [assumed] or [untested]. Relayed claims are [reported]. "It didn't happen" needs every surface checked (follow-through.md `check`).
 - Done: use finish-line for multi-part or risky work. Fix in-scope, reversible, unblocked items before reporting; report open only what is blocked, gated or out of scope. A visible surface needs screenshots shared. A PR is done once follow-through.md's merge gate holds: green CI plus checker; bot review on head only with `--bot-wait`.
 - Attribution: the host's reminder verbatim unless prefs have `attribution:`; never invent, strip or hook it (gates.md).
-- Waits: no call blocks over 4 minutes: background run or Monitor on Claude Code, else 240 s chunks.
+- Waits: no call blocks over 4 minutes, no fixed sleeps: background run or Monitor, else an until-loop on the signal.
 - Output: cap it (`| tail -n 60`, `git diff --stat` first, `grep -n` then `sed -n`).
 - Helpers start empty: a packet of refs under 3,500 characters; models per levels.md.
 - End a turn only when it needs the user or work landed; otherwise wait. One leaving work running ends `Done: no — <what runs>, back when it lands`. Links as raw URLs, one per line.

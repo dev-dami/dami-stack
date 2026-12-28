@@ -726,7 +726,7 @@ test('without the queue too, and its unused worktree goes', async (t) => {
   const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: withoutRepoEnv() });
   git('init', '-q');
   git('commit', '-q', '--allow-empty', '-m', 'one');
-  process.env.DAMI_QUEUE = '';
+  process.env.DAMI_QUEUE = '0';
   process.env.DAMI_HOST_CHECK = '0';
   const node = process.execPath;
   let id;
@@ -1138,4 +1138,28 @@ test('a run that does not queue is refused when the last slot goes while it is s
   assert.throws(() => h.ask({ mode: 'write', isolate: true }), /1 runs are active/);
   assert.equal(git('branch', '--list', 'dami/*'), '');
   assert.deepEqual(Object.keys(withState(h.ctx.dir, (s) => s.runs)), ['other']);
+});
+
+test('a run may not queue behind itself: its ask is refused when no slot would be left', (t) => {
+  const h = queueHub(t);
+  fs.writeFileSync(h.file('wait'), '');
+  withState(h.ctx.dir, (s) => { s.runs.r50 = executing({ workerPid: process.pid }); });
+  const as = (run) => handlers.team_ask({ ...h.ctx, me: { kind: 'codex', name: 'codex-r50', ...run } }, { to: 'codex', message: 'go' });
+  assert.throws(() => as({ run: 'r50' }), /yours is one of them/);
+  Object.assign(process.env, { DAMI_RUN: 'r50', DAMI_RUN_REF: `${h.ctx.dir}/r50` });
+  try { assert.throws(() => as({}), /yours is one of them/); } finally { delete process.env.DAMI_RUN; delete process.env.DAMI_RUN_REF; }
+  h.run(as({}).id, true); // a lead still queues
+  process.env.DAMI_MAX_PARALLEL = '2';
+  h.run(as({ run: 'r50' }).id, true); // and so does a run with a slot to spare
+});
+
+test('the disk floor holds when footprint says start', () => {
+  const bin = footprint(`echo "$*" >> "$0.called"\necho '{"v":1,"decision":"start","lease":"full"}'`);
+  const old = process.env.DAMI_MIN_DISK_GB;
+  process.env.DAMI_MIN_DISK_GB = '100000000';
+  try { assert.deepEqual(withPath(bin, () => probe('/hub', 'r1')), { start: false, reason: 'disk', delay: 2000 }); } finally {
+    if (old === undefined) delete process.env.DAMI_MIN_DISK_GB; else process.env.DAMI_MIN_DISK_GB = old;
+  }
+  assert.match(fs.readFileSync(`${bin}/footprint.called`, 'utf8'), /--release full/);
+  fs.rmSync(bin, { recursive: true, force: true });
 });
