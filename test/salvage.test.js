@@ -663,6 +663,44 @@ test('a BLOCKED reply longer than the stored part still finishes as failed', asy
   }
 });
 
+test('an agy run ends like any other kind: its group dies, and BLOCKED, errors and long replies are read from its JSON', posixOnly, async () => {
+  const cwd = repo('agy');
+  const js = path.join(tmp, 'fake-agy.js');
+  const pidfile = path.join(tmp, 'agy-pid');
+  fs.writeFileSync(js, `
+const { spawn } = require('child_process');
+const fs = require('fs');
+let input = '';
+process.stdin.on('data', (d) => { input += d; }).on('end', () => {
+  const left = spawn('sleep', ['300'], { stdio: 'ignore' });
+  left.unref();
+  fs.writeFileSync(${JSON.stringify(pidfile)}, String(left.pid));
+  const result = input.includes('case-blocked') ? { status: 'SUCCESS', response: 'BLOCKED: no shell here' }
+    : input.includes('case-error') ? { status: 'ERROR', response: 'half done', error: 'quota' }
+      : { status: 'SUCCESS', response: 'x'.repeat(200000) + 'the end' };
+  process.stdout.write(JSON.stringify(result));
+});`);
+  const cli = path.join(tmp, 'fake-agy');
+  fs.writeFileSync(cli, `#!/bin/sh\nexec node "${js}" "$@"\n`, { mode: 0o755 });
+  const hub = connect(cwd, { DAMI_CLI_AGY: cli }); await hub.ready;
+  const end = async (message) => {
+    const r = await hub.call('team_ask', { to: 'agy', timeout_minutes: 1, message });
+    const run = await finished(hub, r.id);
+    assert.ok(await until(() => dead(Number(fs.readFileSync(pidfile, 'utf8'))), 5), `grandchild of ${message} must be dead`);
+    return run;
+  };
+  try {
+    const no = await end('case-blocked');
+    assert.deepStrictEqual([no.status, no.error, no.reply], ['failed', 'BLOCKED: no shell here', 'BLOCKED: no shell here']);
+    const bad = await end('case-error');
+    assert.deepStrictEqual([bad.status, bad.error, bad.reply], ['failed', 'agy ended ERROR: quota', 'half done']);
+    const long = await end('case-long');
+    assert.strictEqual(long.status, 'done', long.error);
+    assert.strictEqual(long.reply.length, 20000);
+    assert.match(long.reply, /xthe end$/);
+  } finally { hub.close(); }
+});
+
 test('a long BLOCKED reply from a remote host finishes as failed', posixOnly, async () => {
   const home = path.join(tmp, 'remote-home');
   fs.mkdirSync(path.join(home, '.local', 'bin'), { recursive: true });

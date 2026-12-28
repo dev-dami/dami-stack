@@ -795,3 +795,133 @@ test('an agent that cannot start leaves no worktree behind', async (t) => {
   await until(() => git('worktree', 'list').trim().split('\n').length === 1);
   assert.equal(git('branch', '--list', 'dami/*').trim(), '');
 });
+
+// A repo for the hub to make worktrees from, and an agent that leaves work behind: one commit,
+// one unsaved file and a process of its own, then it hangs.
+function busyAgent(h) {
+  const { execFileSync } = require('node:child_process');
+  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'one');
+  fs.writeFileSync(h.file('codex'), `#!${process.execPath}
+const fs = require('fs');
+const { execFileSync, spawn } = require('child_process');
+const { DAMI_HUB_DIR: dir, DAMI_RUN: id } = process.env;
+process.stdin.resume().on('end', () => {
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=a', '-c', 'user.email=a@b', ...a]);
+  fs.writeFileSync('step.txt', 'one'); git('add', '.'); git('commit', '-qm', 'step');
+  fs.writeFileSync('wip.txt', 'unfinished');
+  fs.writeFileSync(dir + '/grandchild', String(spawn('sleep', ['60'], { stdio: 'ignore' }).pid));
+  fs.appendFileSync(dir + '/events', 'start ' + id + '\\n');
+  setTimeout(() => {}, 60000);
+});
+`, { mode: 0o755 });
+  return git;
+}
+
+for (const how of ['stopped', 'timed-out']) {
+  test(`a queued isolated write run that is ${how} mid-work keeps its edits on its branch`, async (t) => {
+    const h = queueHub(t);
+    const git = busyAgent(h);
+    const head = git('rev-parse', 'HEAD');
+    fs.writeFileSync(h.file('wait'), '');
+    const id = h.ask({ mode: 'write', isolate: true });
+    await until(() => h.run(id).reason === 'cpu');
+    if (how === 'timed-out') withState(h.ctx.dir, (s) => { s.runs[id].timeoutMinutes = 0.05; });
+    fs.unlinkSync(h.file('wait'));
+    await until(() => h.events().includes('start ' + id));
+    assert.equal(h.record(id).isolated, true);
+    assert.equal(h.record(id).start, head);
+    if (how === 'stopped') h.run(id, true);
+    await until(() => h.run(id).salvaged);
+    const run = h.run(id);
+    assert.equal(run.status, how);
+    assert.equal(run.branch, `dami/${id}`);
+    assert.equal(run.commits, 1);
+    assert.match(run.error, new RegExp(`unfinished edits are on dami/${id}\\.`));
+    assert.equal(git('show', `dami/${id}:wip.txt`), 'unfinished');
+    assert.equal(git('rev-list', '--count', `${head}..dami/${id}`), '2');
+    assert.ok(workerGone(Number(fs.readFileSync(h.file('grandchild'), 'utf8'))));
+    await until(() => workerGone(h.record(id).workerPid));
+  });
+}
+
+test('a write run stopped while queued starts no agent, saves nothing and leaves no worktree', async (t) => {
+  const h = queueHub(t);
+  const git = busyAgent(h);
+  fs.writeFileSync(h.file('wait'), '');
+  const id = h.ask({ mode: 'write', isolate: true });
+  await until(() => h.run(id).reason === 'cpu');
+  h.run(id, true);
+  fs.unlinkSync(h.file('wait'));
+  await until(() => workerGone(h.record(id).workerPid));
+  const run = h.record(id);
+  assert.equal(run.status, 'stopped');
+  for (const key of ['pid', 'salvaged', 'commits', 'error']) assert.equal(run[key], undefined, key);
+  assert.deepEqual(h.events(), []);
+  assert.equal(git('worktree', 'list').split('\n').length, 1);
+  assert.equal(git('branch', '--list', 'dami/*'), '');
+});
+
+test('a queued write run stopped just before its agent starts leaves no worktree either', async (t) => {
+  const h = queueHub(t);
+  const git = busyAgent(h);
+  // The worker reads the prompt once its worktree exists and it counts as executing.
+  fs.writeFileSync(h.file('stop.js'), `
+    if (process.argv[1].endsWith('worker.js')) {
+      const fs = require('fs');
+      const { withState } = require(${JSON.stringify(require.resolve('../mcp/store'))});
+      const read = fs.readFileSync;
+      fs.readFileSync = (file, ...rest) => {
+        if (String(file).endsWith('prompt.md')) withState(process.argv[2], (s) => {
+          const run = s.runs[process.argv[3]];
+          run.seen = run.phase + ' ' + fs.existsSync(run.cwd);
+          run.status = 'stopped';
+        });
+        return read(file, ...rest);
+      };
+    }
+  `);
+  const options = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `--require="${h.file('stop.js')}"`;
+  let id;
+  try { id = h.ask({ mode: 'write', isolate: true }); } finally {
+    if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options;
+  }
+  await until(() => h.record(id).status === 'stopped');
+  await until(() => workerGone(h.record(id).workerPid));
+  assert.equal(h.record(id).seen, 'executing true');
+  assert.equal(h.record(id).pid, undefined);
+  assert.deepEqual(h.events(), []);
+  assert.equal(git('worktree', 'list').split('\n').length, 1);
+  assert.equal(git('branch', '--list', 'dami/*'), '');
+});
+
+test('a caller\'s GIT_DIR sends neither the making nor the dropping of a worktree to another repo', (t) => {
+  const { dropWorktree, makeWorktree, treeFields } = require('../mcp/queue');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-queue-env-'));
+  const git = (repo, ...args) => {
+    const r = spawnSync('git', ['-C', path.join(dir, repo), '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  for (const name of ['mine', 'other']) {
+    fs.mkdirSync(path.join(dir, name));
+    git(name, 'init', '-q');
+    git(name, 'commit', '-q', '--allow-empty', '-m', name);
+  }
+  const old = process.env.GIT_DIR;
+  const pointed = (fn) => {
+    process.env.GIT_DIR = path.join(dir, 'other', '.git');
+    try { return fn(); } finally { if (old === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = old; }
+  };
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const mine = path.join(dir, 'mine');
+  const made = pointed(() => makeWorktree(mine, dir, 'r1'));
+  assert.equal(git('other', 'branch', '--list', 'dami/*'), '');
+  assert.match(git('mine', 'branch', '--list', 'dami/*'), /dami\/r1/);
+  assert.deepEqual(pointed(() => treeFields(made)), { cwd: made.tree, branch: 'dami/r1', isolated: true, start: git('mine', 'rev-parse', 'HEAD') });
+  pointed(() => dropWorktree(mine, made));
+  assert.equal(fs.existsSync(made.tree), false);
+  assert.equal(git('mine', 'branch', '--list', 'dami/*'), '');
+});

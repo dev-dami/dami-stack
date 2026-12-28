@@ -1,5 +1,5 @@
 // The hub's tools. Descriptions stay short because every client keeps them in context.
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -7,7 +7,6 @@ const { KINDS, which } = require('./agents');
 const cleanup = require('./cleanup');
 const hosts = require('./hosts');
 const remote = require('./remote-control');
-const { withoutRepoEnv } = require('./salvage');
 const { nextId, teamId, withState } = require('./store');
 
 const STACK = path.resolve(__dirname, '..');
@@ -142,7 +141,7 @@ function inbox({ dir, me }) {
   });
 }
 
-const { dropWorktree, makeWorktree, queue } = require('./queue');
+const { dropWorktree, makeWorktree, queue, treeFields } = require('./queue');
 
 function askPrompt(me, run, message) {
   const minutes = run.timeoutMinutes || 15;
@@ -289,14 +288,9 @@ function ask({ dir, me, cwd }, args) {
   } else {
     worktree = args.isolate ? makeWorktree(cwd, dir, id) : null;
     run = {
-      kind: args.to, mode, from: me.name, cwd: worktree ? worktree.tree : cwd, branch: worktree && worktree.branch,
+      kind: args.to, mode, from: me.name, cwd, branch: null, ...(worktree ? treeFields(worktree) : {}),
       status: 'running', started: Date.now(), timeoutMinutes, ...tuning,
     };
-  }
-  if (!host && worktree) {
-    // Only a worktree the hub made gets its leftover work saved when the run is cut short.
-    const head = spawnSync('git', ['-C', run.cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
-    if (head.status === 0) Object.assign(run, { isolated: true, start: head.stdout.trim() });
   }
   const fail = (error) => withState(dir, (state) => {
     if (state.runs[id]?.status !== 'running') return;

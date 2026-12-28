@@ -14,6 +14,13 @@ function makeWorktree(cwd, dir, id) {
   return { tree, branch };
 }
 
+// The run fields of a worktree the hub made, whether ask or a queued worker made it. Only a run
+// with isolated and start gets its leftover work saved when it is cut short.
+function treeFields({ tree, branch }) {
+  const head = spawnSync('git', ['-C', tree, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
+  return { cwd: tree, branch, ...(head.status === 0 ? { isolated: true, start: head.stdout.trim() } : {}) };
+}
+
 // Takes back a worktree nothing has run in yet. Git refuses if it holds work.
 function dropWorktree(cwd, { tree, branch }) {
   spawnSync('git', ['-C', cwd, 'worktree', 'remove', tree], { windowsHide: true, env: withoutRepoEnv() });
@@ -131,4 +138,4 @@ function releaseLease(lease) {
   if (lease) spawnSync('footprint', ['admit', '--json', '--release', lease], { timeout: 500, maxBuffer: 4096, encoding: 'utf8' });
 }
 
-module.exports = { busyCap, dropWorktree, makeWorktree, probe, queue, releaseLease, startTime, waitTurn };
+module.exports = { busyCap, dropWorktree, makeWorktree, probe, queue, releaseLease, startTime, treeFields, waitTurn };

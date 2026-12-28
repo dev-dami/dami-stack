@@ -7,7 +7,7 @@ const { command, threadLimits, which } = require('./agents');
 const hosts = require('./hosts');
 const { nextId, withState } = require('./store');
 const { capture, killGroup, salvage, withoutRepoEnv } = require('./salvage');
-const { dropWorktree, makeWorktree, releaseLease, startTime, waitTurn } = require('./queue');
+const { dropWorktree, makeWorktree, releaseLease, startTime, treeFields, waitTurn } = require('./queue');
 
 const [dir, id] = process.argv.slice(2);
 
@@ -104,7 +104,7 @@ function main() {
       const origin = run.originalCwd || process.cwd();
       const made = run.isolate ? makeWorktree(origin, dir, id) : null;
       if (made) unused = () => dropWorktree(origin, made);
-      const extra = made ? { cwd: made.tree, branch: made.branch } : {};
+      const extra = made ? treeFields(made) : {};
       run = withState(dir, (state) => {
         const r = state.runs[id];
         if (!r || r.status !== 'running') return null;
@@ -129,9 +129,9 @@ function main() {
     const env = { ...threadLimits(process.env), ...kindEnv, DAMI_AGENT: `${run.kind}-${id}`, DAMI_RUN: id };
     const inherited = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(CHILD_SESSION|SESSION_|HOST_|MESSAGING_|ENTRYPOINT|TERMINAL_MCP_TOOLS|DESKTOP_)|CLAUDE_AGENT_SDK_)/;
     Object.keys(env).filter((key) => inherited.test(key)).forEach((key) => { delete env[key]; });
-    if (lease) {
+    if (run.phase === 'executing') { // came from the queue, and may be stopped since its turn
       const live = withState(dir, (state) => state.runs[id]?.status === 'running');
-      if (!live) { release(); return; }
+      if (!live) { release(); unused(); return; }
     }
     // detached makes the child lead its own process group on POSIX, so a stop or timeout can end
     // its shells and servers too. Windows uses taskkill /T instead.
