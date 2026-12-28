@@ -233,7 +233,7 @@ They read the skills from `~/.agents/skills` and join the hub as an MCP server. 
 
 `team_ask {to: "agy"}` starts Google's Antigravity CLI headless on Gemini Helium. `model`, or `DAMI_AGY_MODEL` for every run, picks another from `agy models`, and `effort` maps to `--effort`.
 
-- Each run gets its own permission rules through `--settings`, so your saved agy settings stay as they are. Read mode refuses file writes and allows only look-only commands. Write mode allows edits in the folder, git without push, and common build and test tools.
+- Each run gets its own permission rules through `--settings`, so your saved agy settings stay as they are. Read mode refuses its edit tools and allows only look-only commands. That is a guard against slips, not a sandbox: `git diff --output=<file>` can still write, in Claude read runs too. For text you don't trust, use Codex, whose read mode is a sandbox, or Vibe, whose read runs have no shell. Write mode allows edits in the folder, git without push, and common build and test tools.
 - agy ends a run when it tries a command with no rule. The hub reports that run as failed. The lists are `AGY_READ` and `AGY_WRITE` in `mcp/agents.js`.
 - Install agy and sign in once with `agy login`. The hub finds `agy` on PATH, or at `DAMI_CLI_AGY`. `damistack link` registers the hub in it.
 

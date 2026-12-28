@@ -6,11 +6,21 @@ const { nextId, withState } = require('./store');
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// A checkout that hangs would hold a slot, and no stop or timeout reaches a run at this stage.
+const WORKTREE_MS = 5 * 60000;
+
 // start is the commit the asker was on; a queued run may only get its worktree after that branch has moved.
 function makeWorktree(cwd, dir, id, start) {
   const tree = path.join(dir, 'worktrees', id);
   const branch = `dami/${id}`;
-  const r = spawnSync('git', ['-C', cwd, 'worktree', 'add', '-b', branch, tree, ...(start ? [start] : [])], { encoding: 'utf8', windowsHide: true, env: withoutRepoEnv() });
+  const r = spawnSync('git', ['-C', cwd, 'worktree', 'add', '-b', branch, tree, ...(start ? [start] : [])], {
+    timeout: Number(process.env.DAMI_WORKTREE_TIMEOUT_MS) > 0 ? Number(process.env.DAMI_WORKTREE_TIMEOUT_MS) : WORKTREE_MS, encoding: 'utf8', windowsHide: true, env: withoutRepoEnv(),
+  });
+  if (r.error && r.error.code === 'ETIMEDOUT') {
+    // On the signal git removes the folder itself, but not the branch.
+    if (start) dropWorktree(cwd, { tree, branch, start });
+    throw new Error('Could not create a worktree: git took too long, perhaps on a checkout hook.');
+  }
   if (r.status !== 0) throw new Error(`Could not create a worktree: ${r.stderr.trim()}`);
   return { tree, branch, start };
 }
@@ -32,7 +42,7 @@ function headOf(cwd) {
 function dropWorktree(cwd, { tree, branch, start }) {
   const gone = spawnSync('git', ['-C', cwd, 'worktree', 'remove', tree], { windowsHide: true, env: withoutRepoEnv() });
   // branch -d refuses once the asker's branch no longer holds that commit; this deletes only a branch still at it.
-  const drop = start && gone.status === 0 ? ['update-ref', '-d', `refs/heads/${branch}`, start] : ['branch', '-d', branch];
+  const drop = start && (gone.status === 0 || !fs.existsSync(tree)) ? ['update-ref', '-d', `refs/heads/${branch}`, start] : ['branch', '-d', branch];
   spawnSync('git', ['-C', cwd, ...drop], { windowsHide: true, env: withoutRepoEnv() });
 }
 
@@ -182,7 +192,8 @@ function waitTurn(dir, id) {
         withState(dir, (state) => { if (state.runs[id]?.phase === 'queued') state.runs[id].reason = admission.reason || 'starting'; });
         pause(Math.max(100, Math.min(2000, admission.delay))); continue;
       }
-      const next = withState(dir, (state) => {
+      let next;
+      try { next = withState(dir, (state) => {
         const run = state.runs[id];
         if (!run || run.status !== 'running' || run.phase !== 'queued') return 'done';
         const { busy, cap } = busyCap(state.runs);
@@ -191,9 +202,8 @@ function waitTurn(dir, id) {
         if (Date.now() >= run.deadline) { retire(state, run, 'timed-out', NEVER_STARTED, Date.now()); return 'done'; }
         run.phase = 'starting';
         return 'started';
-      });
+      }); } finally { if (next !== 'started') releaseLease(admission.lease); }
       if (next === 'started') return { lease: admission.lease };
-      releaseLease(admission.lease);
       if (next === 'done') return null;
     }
     pause(2000 + Math.floor(Math.random() * 501));

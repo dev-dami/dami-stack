@@ -104,7 +104,9 @@ function vibeArgs(run, write) {
 // --settings, for this run only, hold a run to its mode. A denied tool is refused and the
 // run goes on; a tool with no rule ends the run with no reply and exit 0 [observed]. So
 // common commands a read run must not use are denied by name, not just left out.
-// A read run can still write through `git diff --output=` [observed], as claude's can.
+// A read run can still write through `git diff --output=` [observed], as claude's can. Deny
+// rules did not stop it once the option followed a revision [observed, agy 1.6.3], and
+// without git diff a reviewer is of no use, so README and levels.md state the limit.
 const agyCommands = (...names) => names.map((n) => `command(${n})`);
 const AGY_LOOK = ['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'cut', 'pwd', 'echo',
   'git log', 'git diff', 'git status', 'git show', 'git ls-files', 'git blame'];
@@ -128,10 +130,12 @@ function agyReply(out) {
   let result;
   try { result = JSON.parse(out); } catch { return { error: `agy gave no JSON result: ${out.trim().slice(-500)}` }; }
   if (!result || typeof result !== 'object') return { error: `agy gave no JSON result: ${out.trim().slice(-500)}` };
-  const reply = typeof result.response === 'string' ? result.response : '';
-  if (result.status && result.status !== 'SUCCESS') return { reply, error: `agy ended ${result.status}: ${result.error || 'no detail'}` };
+  // Any field can have an odd shape, and String() throws on some objects.
+  const word = (v, or) => (typeof v === 'string' && v ? v : or);
+  const reply = word(result.response, '');
+  if (result.status && result.status !== 'SUCCESS') return { reply, error: `agy ended ${word(result.status, 'with an odd status')}: ${word(result.error, JSON.stringify(result.error) || 'no detail')}` };
   if (reply.trim()) return { reply };
-  const denied = (Array.isArray(result.denied_actions) ? result.denied_actions : []).map((d) => d && d.action).filter(Boolean).join(', ');
+  const denied = (Array.isArray(result.denied_actions) ? result.denied_actions : []).map((d) => d && word(d.action, '')).filter(Boolean).join(', ');
   return { reply, error: denied ? `agy stopped with no reply: it tried a tool with no allow rule (${denied}). Rules: AGY_READ and AGY_WRITE in mcp/agents.js.` : 'agy gave an empty reply.' };
 }
 
@@ -142,6 +146,10 @@ function agyEnv(env = process.env, platform = process.platform) {
   if (platform !== 'linux' || env.DISPLAY || env.WAYLAND_DISPLAY || env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE !== undefined) return undefined;
   return { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' };
 }
+
+// The same choice for a run on another machine, made by that machine's shell: this one's
+// platform and display say nothing about it.
+const AGY_REMOTE_ENV = '$([ "$(uname)" = Linux ] && [ -z "$DISPLAY$WAYLAND_DISPLAY" ] && [ -z "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE+x}" ] && echo AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1)';
 
 function command(run, outFile) {
   const write = run.mode === 'write';
@@ -158,7 +166,7 @@ function command(run, outFile) {
   if (run.kind === 'agy') {
     const settings = JSON.stringify({ permissions: write ? agyWrite(run.cwd) : AGY_READ });
     const env = agyEnv();
-    return { args: ['--output-format', 'json', '--settings', settings, ...modelArgs(run)], ...(env ? { env } : {}), parse: agyReply };
+    return { args: ['--output-format', 'json', '--settings', settings, ...modelArgs(run)], ...(env ? { env } : {}), remoteEnv: AGY_REMOTE_ENV, parse: agyReply };
   }
   return { args: ['run', ...(write ? ['--auto'] : []), ...modelArgs(run)] };
 }

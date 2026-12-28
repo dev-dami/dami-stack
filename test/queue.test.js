@@ -1,4 +1,6 @@
-const test = require('node:test');
+// The stand-in agents and footprint are shebang scripts started without a shell, which Windows
+// can't run. The hub on Windows is covered by hub.test.js, whose stand-ins are .cmd files.
+const test = process.platform === 'win32' ? (name) => require('node:test')(name, { skip: 'needs POSIX scripts' }, () => {}) : require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9,6 +11,7 @@ const { spawnSync } = require('node:child_process');
 const resource = require('node:os');
 const { handlers } = require('../mcp/tools');
 const { runAlive, teamCounts } = require('../bin/team-state');
+const { withoutRepoEnv } = require('../mcp/repo-env');
 const { setTimeout: delay } = require('node:timers/promises');
 
 test('a stale lock folder does not make withState throw', () => {
@@ -295,7 +298,7 @@ test('a run stopped between its turn and agent start does not start the agent or
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-worker-'));
   const repo = path.join(dir, 'repo');
   fs.mkdirSync(repo);
-  const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  const git = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8', env: withoutRepoEnv() });
   git('init', '-q');
   fs.writeFileSync(path.join(repo, 'f.txt'), 'hi');
   git('add', 'f.txt');
@@ -605,7 +608,7 @@ test('the isolated worktree appears only at execution and matches prompt.md', as
   fs.mkdirSync(repo);
   h.ctx.cwd = repo;
   const git = (...args) => {
-    const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+    const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: withoutRepoEnv() });
     assert.equal(r.status, 0, r.stderr);
   };
   git('init', '-q');
@@ -679,8 +682,8 @@ test('the status counts take the age of a queued run from when it was asked for'
   const old = process.env.DAMI_HUB_DIR;
   process.env.DAMI_HUB_DIR = path.join(home, 'hub');
   try {
-    spawnSync('git', ['init', '-q', repo]);
-    spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one']);
+    spawnSync('git', ['init', '-q', repo], { env: withoutRepoEnv() });
+    spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one'], { env: withoutRepoEnv() });
     const submitted = Date.now();
     withState(hubDir(repo), (state) => { state.runs.r1 = { status: 'running', phase: 'queued', submitted, deadline: submitted + 60000 }; });
     assert.deepEqual(teamCounts(repo), { running: 1, landed: 0, blocked: 0, oldest: submitted });
@@ -720,7 +723,7 @@ test('a worker the system refuses to start fails its run', async (t) => {
 test('without the queue too, and its unused worktree goes', async (t) => {
   const h = queueHub(t);
   const { execFileSync } = require('node:child_process');
-  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: withoutRepoEnv() });
   git('init', '-q');
   git('commit', '-q', '--allow-empty', '-m', 'one');
   process.env.DAMI_QUEUE = '';
@@ -744,7 +747,7 @@ test('DAMI_HOST_CHECK=0 also skips the disk check of the queue', (t) => {
 test('a run stopped while its worktree is made leaves no worktree behind', async (t) => {
   const h = queueHub(t);
   const { execFileSync } = require('node:child_process');
-  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: withoutRepoEnv() });
   git('init', '-q');
   git('commit', '-q', '--allow-empty', '-m', 'one');
   const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
@@ -768,7 +771,7 @@ case "$*" in *"worktree add"*) : > "${h.file('made')}"; n=0
 test('an agent that cannot start leaves no worktree behind', async (t) => {
   const h = queueHub(t);
   const { execFileSync } = require('node:child_process');
-  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: withoutRepoEnv() });
   git('init', '-q');
   git('commit', '-q', '--allow-empty', '-m', 'one');
   fs.writeFileSync(h.file('codex'), '#!/no/such/interpreter\n', { mode: 0o755 });
@@ -782,7 +785,7 @@ test('an agent that cannot start leaves no worktree behind', async (t) => {
 // one unsaved file and a process of its own, then it hangs.
 function busyAgent(h) {
   const { execFileSync } = require('node:child_process');
-  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
+  const git = (...args) => execFileSync('git', ['-C', h.ctx.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: withoutRepoEnv() }).trim();
   git('init', '-q');
   git('commit', '-q', '--allow-empty', '-m', 'one');
   fs.writeFileSync(h.file('codex'), `#!${process.execPath}
@@ -883,7 +886,7 @@ test('a caller\'s GIT_DIR sends neither the making nor the dropping of a worktre
   const { dropWorktree, makeWorktree, treeFields } = require('../mcp/queue');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-queue-env-'));
   const git = (repo, ...args) => {
-    const r = spawnSync('git', ['-C', path.join(dir, repo), '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+    const r = spawnSync('git', ['-C', path.join(dir, repo), '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: withoutRepoEnv() });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
@@ -1073,7 +1076,66 @@ test('runs that only wait do not use up the cap of a run that does not queue', (
 test('agy output of an unexpected shape is an error, never a crash', () => {
   const { command } = require('../mcp/agents');
   const { parse } = command({ kind: 'agy', mode: 'read', cwd: '/x' }, '/x/out');
-  for (const out of ['null', '3', '"hi"', '{"response":{}}', '{"response":"","denied_actions":{}}', '{"denied_actions":[null]}']) {
+  for (const out of ['null', '3', '"hi"', '{"response":{}}', '{"response":"","denied_actions":{}}', '{"denied_actions":[null]}',
+    '{"status":{"toString":null},"response":""}', '{"status":"ERROR","error":{"toString":null}}', '{"response":"","denied_actions":[{"action":{"toString":null}}]}']) {
     assert.ok(parse(out).error, out);
   }
+});
+
+test('the token override for a remote agy is decided by the shell of that machine', { skip: process.platform !== 'linux' }, () => {
+  const { remoteEnv } = require('../mcp/agents').command({ kind: 'agy', mode: 'read', cwd: '/x' }, '/x/out');
+  const seen = (env) => spawnSync('bash', ['-c', `set -o pipefail; env ${remoteEnv} sh -c 'echo "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE"'`], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } }).stdout.trim();
+  assert.equal(seen({}), '1');
+  assert.equal(seen({ DISPLAY: ':0' }), '');
+  assert.equal(seen({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0' }), '0');
+});
+
+test('damistack wait ends a run whose worker died, with nothing else looking at the hub', linux, async (t) => {
+  const h = queueHub(t);
+  const pid = stray({ DAMI_RUN_REF: `${h.ctx.dir}/r1` });
+  withState(h.ctx.dir, (s) => { s.runs.r1 = executing({ started: Date.now() - 3600000 }); });
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'damistack.js'), 'wait', '--hub', h.ctx.dir, 'r1', '--timeout', '20'], { encoding: 'utf8' });
+  assert.equal(r.stdout.trim(), 'r1 timed-out -');
+  await until(() => workerGone(pid)); // this process reaps it
+});
+
+test('a lease is given back when the state cannot be written after the probe', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-lease-'));
+  const bin = footprint(`echo "$*" >> "$0.called"\n[ "$3" = --release ] && exit 0\nrm "${dir}/state.json"; mkdir "${dir}/state.json"\necho '{"v":1,"decision":"start","lease":"kept"}'`);
+  withState(dir, (s) => { s.runs.r1 = { kind: 'codex', from: 'lead', status: 'running', phase: 'queued', submitted: Date.now(), deadline: Date.now() + 60000, workerPid: process.pid }; });
+  assert.throws(() => withPath(bin, () => waitTurn(dir, 'r1')));
+  assert.match(fs.readFileSync(`${bin}/footprint.called`, 'utf8'), /--release kept/);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(bin, { recursive: true, force: true });
+});
+
+function hook(git, body) {
+  const file = path.join(git('rev-parse', '--absolute-git-dir'), 'hooks', 'post-checkout');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+}
+
+test('a checkout that hangs fails the run and frees its slot', async (t) => {
+  const h = queueHub(t);
+  const git = busyAgent(h);
+  hook(git, 'exec sleep 30');
+  process.env.DAMI_WORKTREE_TIMEOUT_MS = '500';
+  t.after(() => { delete process.env.DAMI_WORKTREE_TIMEOUT_MS; });
+  const id = h.ask({ mode: 'write', isolate: true });
+  await until(() => h.run(id).status === 'failed');
+  assert.match(h.run(id).error, /took too long/);
+  assert.equal(git('branch', '--list', 'dami/*'), '');
+  assert.equal(git('worktree', 'list').split('\n').length, 1);
+});
+
+test('a run that does not queue is refused when the last slot goes while it is set up', (t) => {
+  const h = queueHub(t);
+  const git = busyAgent(h);
+  Object.assign(process.env, { DAMI_QUEUE: '0', DAMI_HOST_CHECK: '0' });
+  const store = JSON.stringify(path.join(__dirname, '..', 'mcp', 'store.js'));
+  fs.writeFileSync(h.file('take.js'), `require(${store}).withState(${JSON.stringify(h.ctx.dir)}, (s) => { s.runs.other = { status: 'running', phase: 'starting' }; });`);
+  hook(git, `"${process.execPath}" "${h.file('take.js')}"`);
+  assert.throws(() => h.ask({ mode: 'write', isolate: true }), /1 runs are active/);
+  assert.equal(git('branch', '--list', 'dami/*'), '');
+  assert.deepEqual(Object.keys(withState(h.ctx.dir, (s) => s.runs)), ['other']);
 });

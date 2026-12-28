@@ -141,7 +141,7 @@ function inbox({ dir, me }) {
   });
 }
 
-const { dropWorktree, headOf, makeWorktree, queue, reap, recover, treeFields, workerEnv } = require('./queue');
+const { busyCap, dropWorktree, headOf, makeWorktree, queue, reap, recover, treeFields, workerEnv } = require('./queue');
 
 function askPrompt(me, run, message) {
   const minutes = run.timeoutMinutes || 15;
@@ -315,7 +315,12 @@ function ask({ dir, me, cwd }, args) {
     const runDir = path.join(dir, 'runs', id);
     fs.mkdirSync(runDir, { recursive: true });
     fs.writeFileSync(path.join(runDir, 'prompt.md'), askPrompt(me, run.planned ? { ...run, cwd: run.planned.folder } : run, args.message));
-    if (!queued) withState(dir, (state) => { state.runs[id] = run; });
+    if (!queued) withState(dir, (state) => {
+      // A waiting run may have taken the last slot while this one was set up.
+      const { busy, cap } = busyCap(state.runs);
+      if (busy >= cap) throw new Error(`${cap} runs are active. Wait for one with team_run.`);
+      state.runs[id] = run;
+    });
 
     const worker = spawn(process.execPath, [path.join(__dirname, 'worker.js'), dir, id], {
       env: workerEnv(), detached: true, stdio: 'ignore', windowsHide: true,
@@ -327,7 +332,12 @@ function ask({ dir, me, cwd }, args) {
     });
     worker.unref();
   };
-  if (!queued) launch();
+  if (!queued) {
+    try { launch(); } catch (error) {
+      if (worktree) dropWorktree(cwd, worktree);
+      throw error;
+    }
+  }
   else {
     try { launch(); } catch (error) {
       // It is in the queue already, and nothing will ever run it.

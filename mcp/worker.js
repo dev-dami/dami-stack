@@ -51,12 +51,18 @@ function clip(text, head = text) {
   return blocked(start) === null ? stripAnsi(text).trim().slice(-MAX_REPLY) : start.slice(0, MAX_REPLY);
 }
 
+// The output comes from another program: a shape its parser does not expect is a failed run,
+// never a worker that dies and leaves the run marked running.
+function parsed(kind, parse, read) {
+  try { return parse && parse(read()); } catch (e) { return { error: `${kind} gave a reply the hub could not read (${e.message}).` }; }
+}
+
 // How a run that exited 0 ended. A kind whose CLI can exit 0 without an answer parses its own
 // output, and may fail the run; the BLOCKED rule holds for every kind.
-function outcome(text, parsed) {
-  const reply = parsed ? clip(parsed.reply || '') : text;
+function outcome(text, answer) {
+  const reply = answer ? clip(answer.reply || '') : text;
   const reason = blocked(reply);
-  const error = [reason === null ? '' : `BLOCKED: ${reason}`, parsed && parsed.error].filter(Boolean).join(' ');
+  const error = [reason === null ? '' : `BLOCKED: ${reason}`, answer && answer.error].filter(Boolean).join(' ');
   return error ? { status: 'failed', reply, error } : { status: 'done', reply };
 }
 
@@ -159,11 +165,7 @@ function main() {
       try { if (replyFile) fromFile = fs.readFileSync(replyFile, 'utf8'); } catch { /* none, or not readable: use the output */ }
       return fromFile ? clip(fromFile) : clip(out.tail(), out.head());
     };
-    // The output comes from another program: a shape its parser does not expect is a failed
-    // run, never a worker that dies and leaves the run marked running.
-    const readReply = () => {
-      try { return parse && parse(out.all()); } catch (e) { return { error: `${run.kind} gave a reply the hub could not read (${e.message}).` }; }
-    };
+    const readReply = () => parsed(run.kind, parse, out.all);
     const settle = () => {
       clearTimeout(timer);
       clearInterval(stopWatch);
@@ -174,8 +176,8 @@ function main() {
       ending = true;
       settle();
       await killGroup(child);
-      const parsed = readReply();
-      const reply = parsed && parsed.reply ? clip(parsed.reply) : replyText();
+      const answer = readReply();
+      const reply = answer && answer.reply ? clip(answer.reply) : replyText();
       release();
       endRun(run, status, error, reply);
       process.exit(0);
@@ -237,9 +239,10 @@ async function recoverRun() {
   const status = run.status === 'stopped' ? 'stopped' : late ? 'timed-out' : 'failed';
   let error = status === 'timed-out' ? `No reply within ${run.timeoutMinutes} minutes.` : 'Its worker exited before it finished.';
   const mine = run.pid && run.agentStart && alive(run.pid, run.agentStart) ? run.pid : leftGroup(dir, id, run.pid);
-  if (!mine && run.pid && !run.agentStart && alive(run.pid)) {
+  const unsure = run.pid ? !run.agentStart && alive(run.pid) : process.platform !== 'linux';
+  if (!mine && unsure) {
     // Without a start time the pid may be another program by now, and a live agent's tree is not safe to save.
-    finish({ status, error: `${error} Process ${run.pid} may still be its agent; end it by hand. Its folder is ${run.cwd}.` });
+    finish({ status, error: `${error} ${run.pid ? `Process ${run.pid}` : 'A process'} may still be its agent; end it by hand. Its folder is ${run.cwd}, and nothing in it was saved.` });
     return;
   }
   if (mine) await killGroup({ pid: mine });
@@ -260,12 +263,12 @@ function remote() {
   const sha = hosts.pushUp(host, run.localCwd, run.repo, baseRef);
   withState(dir, (state) => { state.runs[id].sent = sha; });
 
-  const { args, env: kindEnv, parse } = command({ ...run, cwd: '@CWD@' }, '@OUT@');
-  const envWords = kindEnv ? ['env', ...Object.entries(kindEnv).map(([k, v]) => `${k}=${v}`)] : [];
+  const { args, env: kindEnv, remoteEnv, parse } = command({ ...run, cwd: '@CWD@' }, '@OUT@');
+  const envWords = kindEnv && !remoteEnv ? ['env', ...Object.entries(kindEnv).map(([k, v]) => `${k}=${v}`)] : [];
   const arg = (a) => (a === '@OUT@' ? '"$RUNDIR/reply.txt"' : a === '@CWD@' ? '"$WT"' : a.split('@CWD@').map(hosts.q).join('"$WT"'));
   const child = hosts.spawnScript(host, hosts.runScriptFor(host, {
     repo: run.repo, id: rid, base: baseRef, branch, write: run.mode === 'write',
-    agentLine: [...envWords, run.kind, ...args].map(arg).join(' '),
+    agentLine: [...(remoteEnv ? ['env', remoteEnv] : []), ...[...envWords, run.kind, ...args].map(arg)].join(' '),
     prompt: fs.readFileSync(path.join(runDir, 'prompt.md'), 'utf8'),
     timeoutMinutes: run.timeoutMinutes,
   }));
@@ -302,7 +305,7 @@ function remote() {
   child.on('close', (code) => {
     clearTimeout(timer);
     clearInterval(stopWatch);
-    const ended = code === 0 ? outcome(clip(out), parse && parse(out)) : { reply: clip(out) };
+    const ended = code === 0 ? outcome(clip(out), parsed(run.kind, parse, () => out)) : { reply: clip(out) };
     const fields = { reply: ended.reply, ...(ended.error ? { error: ended.error } : {}) };
     if (code === 0 && run.mode === 'write') {
       try {

@@ -264,7 +264,8 @@ function registerVibe() {
 // agy keeps MCP servers in ~/.gemini/config/mcp_config.json, reads ~/.agents/skills itself,
 // and hands its env to the servers it starts, so a run is named without DAMI_KIND [observed].
 function registerAgy() {
-  if (!which('agy')) return ['Antigravity', null, 'not installed'];
+  const agy = require('../mcp/agents').which('agy'); // the hub's own lookup, which honours DAMI_CLI_AGY
+  if (!agy) return ['Antigravity', null, 'not installed'];
   const file = path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
   let servers = {};
   if (fs.existsSync(file)) {
@@ -274,7 +275,7 @@ function registerAgy() {
   }
   if (servers.dami) return ['Antigravity', true, 'already registered'];
   const { command, args } = hubEntry();
-  const added = run('agy', ['mcp', 'add', 'dami', command, ...args], { encoding: 'utf8' });
+  const added = run(agy, ['mcp', 'add', 'dami', command, ...args], { encoding: 'utf8' });
   if (added.status !== 0) return ['Antigravity', false, `failed: ${added.stderr}`.trim()];
   return ['Antigravity', true, 'registered'];
 }
@@ -370,8 +371,19 @@ function wait() {
     timeout = 240;
   }
   const file = path.join(hub || hubPath(teamId(process.env.DAMI_HUB_CWD || process.cwd())), 'state.json');
+  const { reap, recover } = require('../mcp/queue');
+  const { withState } = require('../mcp/store');
+  const dir = path.dirname(file);
   const runs = () => {
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')).runs || {}; } catch { return null; }
+    try {
+      const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+      // This may be the only thing still looking at the hub, so it ends runs whose worker died.
+      // Tried on this copy first: the real one is locked and written only when there are any.
+      const before = JSON.stringify(state);
+      reap(state, dir);
+      if (JSON.stringify(state) !== before) recover(dir, withState(dir, (live) => reap(live, dir)));
+      return state.runs || {};
+    } catch { return null; }
   };
   const first = runs() || {};
   const { runAlive } = require('./team-state');

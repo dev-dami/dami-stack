@@ -55,7 +55,7 @@ Before a dispatch, check the card's tools against its row: web (WebFetch, WebSea
 | hub codex | none: the read-only sandbox has no network [assumed] | no in read mode | yes | write mode only | none |
 | hub opencode | [untested] | [untested] | write mode only [assumed] | write mode only | [untested] |
 | hub vibe | `web_fetch`, `web_search` in both modes | write mode only, through bash | write mode only | write mode only [observed] | write mode: hub tools (`board`, `lease`, `skills`) once `damistack link` registered the hub in Vibe [observed]. Read mode: none, since its tool allowlist can't name MCP tools [observed]. No Claude tools |
-| hub agy | search only, no page fetch: it goes through `curl`, which is denied [observed] | no | allowlist only: look-only commands in read mode, plus git and common build and test tools in write mode. An unlisted command ends the run as `failed` [observed] | write mode only, no push [observed] | write mode: hub tools. Read mode: none |
+| hub agy | search only, no page fetch: it goes through `curl`, which is denied [observed] | no | allowlist only: look-only commands in read mode (`git diff --output` still writes), plus git and common build and test tools in write mode. An unlisted command ends the run as `failed` [observed] | write mode only, no push [observed] | write mode: hub tools. Read mode: none |
 | host subagent (Agent tool) | only what the lead's settings allow; agent frontmatter doesn't grant it [reported] | same | same | same | ToolSearch first |
 | Herdr or host claude session | the session's own settings [assumed] | same | same | yes | ToolSearch first |
 
