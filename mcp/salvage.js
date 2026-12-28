@@ -36,6 +36,11 @@ function capture(file) {
         }
       } catch { capped = true; }
     },
+    // The whole stream, for output that must be parsed: from memory when it fits there, else the file.
+    all: () => {
+      if (head.length < KEEP_CHARS) return head;
+      try { return fs.readFileSync(file, 'utf8'); } catch { return tail; }
+    },
     head: () => head,
     tail: () => tail,
   };

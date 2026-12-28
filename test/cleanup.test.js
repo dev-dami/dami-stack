@@ -416,6 +416,26 @@ test('the sweep removes this hub\'s finished trees, never .claude/worktrees, and
   assert.strictEqual(calls[0][2].detached, true);
 });
 
+test('the sweep keeps the folder of a queued or starting run, and takes it once the run is stopped', () => {
+  const r = repo();
+  const hub = hubWith({ r1: 'running', r2: 'running' });
+  const file = path.join(hub, 'state.json');
+  const trees = ['r1', 'r2'].map((id) => hubTree(r, hub, id));
+  const set = (fields) => {
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    ['queued', 'starting'].forEach((phase, i) => {
+      // As ask stores it: no cwd, start time or pid yet.
+      state.runs[`r${i + 1}`] = { kind: 'codex', cwd: null, isolate: true, status: 'running', phase, submitted: Date.now(), deadline: Date.now() + 60000, timeoutMinutes: 15, ...fields };
+    });
+    fs.writeFileSync(file, JSON.stringify(state));
+  };
+  set({});
+  assert.strictEqual(cleanup.sweepNow(hub).removed, 0);
+  for (const t of trees) assert.ok(fs.existsSync(t), t);
+  set({ status: 'stopped' });
+  assert.strictEqual(cleanup.sweepNow(hub).removed, 2);
+});
+
 test('DAMI_KEEP_TREES=1 turns the sweep off', () => {
   const r = repo();
   const hub = hubWith({ r1: 'done' });
