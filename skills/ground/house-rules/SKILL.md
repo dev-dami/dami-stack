@@ -36,7 +36,7 @@ Workers and scouts send questions up through `Open` and gate needs through `Need
 
 ## Work rules
 
-1. Act on reversible work without asking. Stop only for a gate, a missing necessary detail, or a choice with no default that is costly to reverse, and never under autopilot.
+1. Act on reversible work without asking. Stop only for a gate, a missing necessary detail, or a choice with no default that is costly to reverse, and never under autopilot. One exception: the skill `design-lead` asks how much design the person wants.
 2. Capture what the user asked as a numbered `Asked` list, in their words, on first contact with multi-part work. It travels in every packet and `finish-line` closes against it.
 3. Copy explicit limits (no tests, no builds, planning only, someone else's area, timing, a named package manager) into `Limits`. Limits outrank every block's method.
 4. Stay in the phase asked for. Never substitute a plan, mock or placeholder for the deliverable.
@@ -62,6 +62,7 @@ Workers and scouts send questions up through `Open` and gate needs through `Need
 - `autopilot: on [scope]`: never ask, decide and report, defined under Autopilot in `gates.md`. `asks: never` is the same line.
 - `show: <command> <file>`: the delivery channel. When set, share pages, images and video only through it, give the URL it prints, and never publish host artifacts. A hook enforces this on Claude Code.
 - `taste: <note>`: look and style preferences for visual work.
+- `design: full | off | <parts>`: how much of the skill `design-lead` to use. Without it, that skill asks once.
 - `attribution: none | <text>`: commit and PR attribution; it beats the host's reminder (Rules in `gates.md`).
 
 ## Files

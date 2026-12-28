@@ -10,9 +10,10 @@ For "what is my design language", "where does it conflict", "make the pages matc
    - an opt-out: a screen, theme or component living by older rules
    - two ideas: parts that are each fine and don't belong together, such as soft paper texture beside hard terminal chrome
    - a missing rule: states, dark theme, density or empty screens nobody decided
-4. **Decide each one.** Give the winner and the reason: it serves the idea, or it has the most use, or it passes contrast. Don't hand back a menu. If two ideas are both strong, say where each one lives.
+4. **Decide each one.** Give the winner and the reason: the person said so, or it serves the idea, or it has the most use, or it passes contrast. Don't hand back a menu. If two ideas are both strong, say where each one lives.
 5. **Order the fixes** by what a visitor notices per hour of work: tokens, shared shell, the most visited screen, the rest. Name files.
-6. **If asked to apply it,** change tokens first, then components, then screens, with before and after screenshots of every screen touched. Add a check that fails on new hard-coded values if the repo has a lint step.
+6. **If asked to write or fix the system's document,** follow DESIGN.md, in parts, in the file `learn.md` in this skill.
+7. **If asked to apply it,** change tokens first, then components, then screens, with before and after screenshots of every screen touched. Add a check that fails on new hard-coded values if the repo has a lint step.
 
 ## The answer
 

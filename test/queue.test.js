@@ -21,7 +21,7 @@ test('a stale lock folder does not make withState throw', () => {
   const old = new Date(Date.now() - 11000);
   fs.utimesSync(lock, old, old);
   assert.doesNotThrow(() => withState(dir, (state) => { state.ok = true; }));
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 function fixture(run) {
@@ -33,12 +33,12 @@ test('queued run times out before taking a turn', () => {
   const dir = fixture({ status: 'running', phase: 'queued', submitted: 1, deadline: Date.now() - 1 });
   assert.equal(waitTurn(dir, 'r1'), null);
   assert.equal(withState(dir, (state) => state.runs.r1.status), 'timed-out');
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 test('stopped queued run exits without starting', () => {
   const dir = fixture({ status: 'stopped', phase: 'queued', submitted: 1, deadline: Date.now() + 10000 });
   assert.equal(waitTurn(dir, 'r1'), null);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 test('a head worker without a pid is retired after 30 seconds and next waiter proceeds', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-queue-'));
@@ -54,7 +54,7 @@ test('a head worker without a pid is retired after 30 seconds and next waiter pr
     assert.equal(withState(dir, (s) => s.messages.length), 1);
   } finally {
     if (old === undefined) delete process.env.DAMI_HOST_CHECK; else process.env.DAMI_HOST_CHECK = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 test('retiring a run clears phase and sends hub message', () => {
@@ -62,7 +62,7 @@ test('retiring a run clears phase and sends hub message', () => {
   waitTurn(dir, 'r1');
   assert.equal(withState(dir, (s) => s.runs.r1.phase), undefined);
   assert.equal(withState(dir, (s) => s.messages.length), 1);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 function footprint(body) {
@@ -93,10 +93,10 @@ test('footprint start and wait answers are honored, then start', () => {
     const turn = withPath(dir, () => withRoom(() => waitTurn(state, 'r1')));
     assert.deepEqual(turn, { lease: 'lease1' });
     assert.equal(withState(state, (s) => s.runs.r1.phase), 'starting');
-    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   } finally {
     if (old === undefined) delete process.env.DAMI_FOOTPRINT; else process.env.DAMI_FOOTPRINT = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 test('missing, slow, broken and wrong-version footprint use the local check', () => {
@@ -107,7 +107,7 @@ test('missing, slow, broken and wrong-version footprint use the local check', ()
     for (const body of ['sleep 2', 'echo broken', 'echo \'{"v":2,"decision":"start"}\'']) {
       const dir = footprint(body);
       try { assert.equal(withRoom(() => withPath(dir, () => probe('/hub', 'r1'))).start, true); }
-      finally { fs.rmSync(dir, { recursive: true, force: true }); }
+      finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
     }
   } finally {
     if (old === undefined) delete process.env.DAMI_FOOTPRINT; else process.env.DAMI_FOOTPRINT = old;
@@ -123,7 +123,7 @@ test('footprint can be disabled and leases are released', () => {
     assert.match(fs.readFileSync(`${dir}/footprint.called`, 'utf8'), /--release lease1/);
   } finally {
     if (old === undefined) delete process.env.DAMI_FOOTPRINT; else process.env.DAMI_FOOTPRINT = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -153,7 +153,7 @@ test('worker finishes a run with reply kept at 20000 and hub message cut at 3500
     assert.equal(state.runs.r1.reply.length, 5000);
     const body = state.messages[0].text.split('\n').slice(1).join('\n');
     assert.equal(body.length, 3500);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('waitTurn releases the lease and keeps waiting when another run takes the slot during probe', () => {
@@ -189,7 +189,7 @@ echo '{"v":1,"decision":"start","lease":"lease-lost","ttl_ms":15000}'`);
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
     fs.rmSync(fpDir, { recursive: true, force: true });
-    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -216,7 +216,7 @@ echo '{"v":1,"decision":"start","lease":"lease-stopped","ttl_ms":15000}'`);
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
     fs.rmSync(fpDir, { recursive: true, force: true });
-    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -244,7 +244,7 @@ test('workerPid and workerStart are only set for queued runs, and pid stays the 
     assert.equal(typeof state.runs.r2.workerPid, 'number');
     if (process.platform === 'linux') assert.equal(typeof state.runs.r2.workerStart, 'string');
     assert.notEqual(state.runs.r2.pid, state.runs.r2.workerPid);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
 test('a queued worker with a dead workerPid is retired immediately without waiting 30s', () => {
@@ -263,7 +263,7 @@ test('a queued worker with a dead workerPid is retired immediately without waiti
     assert.equal(withState(dir, (s) => s.runs.r0.status), 'failed');
   } finally {
     if (old === undefined) delete process.env.DAMI_HOST_CHECK; else process.env.DAMI_HOST_CHECK = old;
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -290,7 +290,7 @@ test('a worker that died in starting or executing is retired by workerPid, while
     for (const [k, v] of [['DAMI_HOST_CHECK', old.hc], ['DAMI_MAX_PARALLEL', old.max]]) {
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -343,7 +343,7 @@ test('a run stopped between its turn and agent start does not start the agent or
   } finally {
     fs.rmSync(gitWrapDir, { recursive: true, force: true });
     fs.rmSync(fpDir, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -383,7 +383,7 @@ test('worker releases the lease when the agent program is not found or throws be
     assert.match(fs.readFileSync(path.join(dir, 'fp-calls'), 'utf8'), /--release lease-missing-bin/);
   } finally {
     fs.rmSync(fpDir, { recursive: true, force: true });
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -415,7 +415,7 @@ function queueHub(t) {
     for (const k of Object.keys(env)) {
       if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k];
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   fs.writeFileSync(file('footprint'), `#!/bin/sh
 if [ "$3" = "--release" ]; then exit 0; fi
@@ -674,7 +674,7 @@ test('a run that has not executed yet is alive until its deadline, and a stopped
   const stopped = handlers.team_run({ dir }, { id: 'r1', stop: true });
   assert.equal(stopped.status, 'stopped');
   assert.equal(stopped.phase, undefined);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 test('the status counts take the age of a queued run from when it was asked for', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dami-counts-'));
@@ -707,7 +707,7 @@ test('runs asked for in the same millisecond have their own positions', () => {
   const dir = fixture({ ...waiting });
   withState(dir, (state) => { state.runs.r2 = { ...waiting }; state.runs.r3 = { ...waiting, submitted: now - 1 }; });
   assert.deepEqual(['r1', 'r2', 'r3'].map((id) => handlers.team_run({ dir }, { id }).position), [2, 3, 1]);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 test('a worker the system refuses to start fails its run', async (t) => {
@@ -900,7 +900,7 @@ test('a caller\'s GIT_DIR sends neither the making nor the dropping of a worktre
     process.env.GIT_DIR = path.join(dir, 'other', '.git');
     try { return fn(); } finally { if (old === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = old; }
   };
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const mine = path.join(dir, 'mine');
   const made = pointed(() => makeWorktree(mine, dir, 'r1'));
   assert.equal(git('other', 'branch', '--list', 'dami/*'), '');
@@ -1058,7 +1058,7 @@ test('a probe that outlasts the deadline does not start the run, and gives its l
   assert.equal(withPath(bin, () => waitTurn(dir, 'r1')), null);
   assert.equal(withState(dir, (s) => s.runs.r1.status), 'timed-out');
   assert.match(fs.readFileSync(`${bin}/footprint.called`, 'utf8'), /--release late/);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   fs.rmSync(bin, { recursive: true, force: true });
 });
 
@@ -1105,7 +1105,7 @@ test('a lease is given back when the state cannot be written after the probe', (
   withState(dir, (s) => { s.runs.r1 = { kind: 'codex', from: 'lead', status: 'running', phase: 'queued', submitted: Date.now(), deadline: Date.now() + 60000, workerPid: process.pid }; });
   assert.throws(() => withPath(bin, () => waitTurn(dir, 'r1')));
   assert.match(fs.readFileSync(`${bin}/footprint.called`, 'utf8'), /--release kept/);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   fs.rmSync(bin, { recursive: true, force: true });
 });
 
