@@ -352,11 +352,12 @@ const treeOf = (p) => (AGENT_TREE.exec(`${p || ''}/`) || [''])[0];
 // What a command of this chain has put away for dir: 'tracked' files, or 'all' with new ones.
 // Only what surely holds everything counts, and only while && carries it: a commit can fail.
 function saves(verb, rest, here, seen) {
-  const names = operands(rest.filter((a, k) => !/^-\w*m$|^--message$/.test(rest[k - 1] || '')));
+  const names = operands(rest.filter((a, k) => !/^(?:-\w*[mFC]|--message|--file|--author|--date)$/.test(rest[k - 1] || '')));
   if (verb === 'add') {
     if (!rest.includes('-n') && rest.some((a) => a === '-A' || a === '--all') && !names.length) seen.staged.add(here);
   } else if (verb === 'commit') {
-    if (rest.includes('--dry-run')) return;
+    // With paths, or picking by hand, a commit takes only part of what is there.
+    if (names.length || rest.some((a) => /^(?:-[op]|--only|--patch|--interactive|--dry-run|--pathspec-\S+)$/.test(a))) return;
     if (seen.staged.has(here)) seen.saved.set(here, 'all');
     else if (rest.some((a) => /^-[qsnve]*a|^--all$/.test(a))) seen.saved.set(here, 'tracked');
   } else if (/^(?:push|save|)$/.test(names[0] || '') && (names[0] === 'save' || names.length < 2) && !rest.some((a) => /^(?:-[pSk]|--patch|--staged|--keep-index|--pathspec-\S+)$/.test(a))) {
@@ -496,8 +497,8 @@ function find({ args, cwd }) {
     const whole = !files || files.some((f) => f === root || /\/\.git(?:\/|$)/.test(f));
     const why = files && !files.length ? '' : gone(root, whole);
     if (why) return why;
-    const top = files && files.length && !isTemp(root) && isDir(root) ? (sh('git', ['-C', root, 'rev-parse', '--show-toplevel']) || '').trim() : '';
-    const lost = top ? changes(top, true).filter((c) => { const q = path.join(top, c); return files.some((f) => f === q || (c.endsWith('/') && f.startsWith(q))); }) : [];
+    const top = !(files && !files.length) && !isTemp(root) && isDir(root) ? (sh('git', ['-C', root, 'rev-parse', '--show-toplevel']) || '').trim() : '';
+    const lost = top ? changes(top, true).filter((c) => { const q = path.join(top, c); return files ? files.some((f) => f === q || (c.endsWith('/') && f.startsWith(q))) : within(path.resolve(q), root) || within(root, path.resolve(q)); }) : [];
     if (lost.length) return `This deletes uncommitted work in ${top}: ${some(lost)}.`;
   }
   return '';

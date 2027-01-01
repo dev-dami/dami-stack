@@ -201,7 +201,7 @@ test('only a save that surely kept everything lets the next command through', ()
   const dir = repo();
   const o = { cwd: dir };
   fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
-  for (const c of ['git commit -qm x && git reset --hard', 'git add b.txt && git commit -qm x && git reset --hard', 'git commit -qam x; git reset --hard', 'git stash pop && git reset --hard', 'git stash && git stash pop && git reset --hard', 'git stash push b.txt && git reset --hard', 'git stash -k && git checkout .', 'git commit --dry-run -a && git reset --hard']) assert.match(asks(c, o), /uncommitted/, c);
+  for (const c of ['git commit -qm x && git reset --hard', 'git add b.txt && git commit -qm x && git reset --hard', 'git commit -qam x; git reset --hard', 'git stash pop && git reset --hard', 'git stash && git stash pop && git reset --hard', 'git stash push b.txt && git reset --hard', 'git stash -k && git checkout .', 'git commit --dry-run -a && git reset --hard', 'git add -A && git commit -qm x -- b.txt && git reset --hard', 'git add -A && git commit -qm x b.txt && git reset --hard']) assert.match(asks(c, o), /uncommitted/, c);
   passes('git add -A && git commit -qm x && git reset --hard origin/main', o);
   passes('git stash push -m "wip" && git reset --hard', o);
   git(dir, 'stash');
@@ -286,6 +286,8 @@ test('find -delete is judged by the files it would delete', () => {
   git(dir, 'commit', '-qm', 'tmp');
   for (const c of ["-name '*' -delete", "-type f -not -path '*/.git/*' -delete", "-name '*.md' -delete", "-name 'n.txt' -delete"]) assert.match(asks(`find ${dir} ${c}`), /uncommitted/, c);
   passes(`find ${dir} -name '*.tmp' -delete`);
+  // With -exec the list can't be made without running it, so everything under the start counts.
+  assert.match(asks(`find ${dir}/notes -name '*.tmp' -delete -exec true {} +`), /uncommitted work.*notes/);
   passes(`find ${dir} -name '*.none' -delete`);
   assert.ok(fs.existsSync(path.join(dir, 'work.md')), 'looking deletes nothing');
 });
