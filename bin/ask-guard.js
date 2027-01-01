@@ -9,7 +9,7 @@
 // ordinary work never prompts. safe-ops-guard.js refuses; this one asks.
 // Anything unexpected stays silent, and DAMI_ASK=0 turns the guard off.
 // What a call would make or touch is noted under its tool_use_id. As a PostToolUse hook (--ran)
-// the guard keeps the notes that came true: sessions the user approved, things this session made.
+// the guard keeps the notes that came true: tmux sessions the user approved or this session made.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -38,8 +38,9 @@ const home = () => process.env.HOME || os.homedir();
 const within = (p, dir) => p === dir || p.startsWith(`${dir}${path.sep}`);
 const isTemp = (p) => ['/tmp', '/var/tmp', os.tmpdir(), process.env.TMPDIR].some((d) => d && within(p, path.resolve(d)));
 
-// What this session made or the user approved, one small file per session. A line "?id key" is
-// only a note of what call id would do; a bare key is settled.
+// The tmux sessions this session started or the user approved, one small file per session. A line
+// "?id key" is only a note of what call id would do; a bare key is settled. Folders have no such
+// exemption: making one says nothing about what was put in it since.
 function ledger(session) {
   const dir = path.join(home(), '.dami', 'ask');
   const file = path.join(dir, String(session || 'none').replace(/[^\w-]/g, ''));
@@ -60,13 +61,14 @@ function ledger(session) {
   return {
     has: (key) => known.has(key),
     note: (id, key) => { if (id) add(`?${id} ${key}`); },
-    // The call ran, so a note whose session or folder is there now came true.
+    // The call ran. An approved session is settled if it is still there; a new one only if tmux
+    // says it was created since the note, so that an older one renamed to it doesn't count.
     settle(id) {
-      for (const line of id ? [...known] : []) {
-        if (!line.startsWith(`?${id} `)) continue;
-        const key = line.slice(id.length + 2);
-        const name = key.slice(key.indexOf(':') + 1);
-        if (key.startsWith('tmux:') ? (sessions() || []).includes(name) : fs.existsSync(name)) add(key);
+      const notes = id ? [...known].filter((line) => line.startsWith(`?${id} `)).map((line) => line.slice(id.length + 2)) : [];
+      const live = notes.length ? sessions() : null;
+      for (const key of live ? notes : []) {
+        const [, since, name] = /^(?:new:(\d+)|tmux):(.*)$/.exec(key) || [];
+        if (live.has(name) && live.get(name) >= Number(since || 0)) add(`tmux:${name}`);
       }
     },
   };
@@ -78,15 +80,17 @@ const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { retu
 // Literal assignments, cd and a for over plain words are followed, so `O=/x; cd $O && rm -rf y`
 // names /x/y. A word that still holds a $ or ` could not be read. cwd is '' once it is unknown,
 // vars is what the command itself sees, and commands joined by && share a chain number: a later
-// one runs only if the earlier ones worked.
+// one runs only if the earlier ones worked. Where a cd may have failed or been skipped, what
+// follows is listed for both folders.
 function commands(raw, cwd, vars = new Map(), depth = 0, call = { chain: 0, made: new Set() }) {
   if (depth > 4) return [];
   const command = dropHeredocs(raw);
   const out = [];
   const stack = [];
   let dir = cwd;
-  let back = dir;
-  let failed = 0; // The chain of a cd into a folder that isn't there: after it, the shell is still in back.
+  let other = null; // Where the shell is if a cd didn't happen, as { dir, chain, missing }; not within that cd's own chain.
+  let sure = true; // Nothing earlier in this chain can keep the next command from running.
+  let ended = '';
   let chain = call.chain += 1;
   const value = (w) => w.parts.map((part, k) => {
     if (part.quoted === "'" || part.quoted === true) return part.text;
@@ -102,9 +106,11 @@ function commands(raw, cwd, vars = new Map(), depth = 0, call = { chain: 0, made
   const loops = new Map();
   let joined = true;
   for (const { text: each, sep } of split(command)) {
-    if (!joined) chain = call.chain += 1;
+    if (!joined) { chain = call.chain += 1; sure = ended !== '||'; }
+    // cd x || exit: past this, the cd worked.
+    if (ended === '||' && other && other.missing && /^\s*[{(]?\s*(?:exit|return)\b/.test(each)) other = null;
     joined = sep === '&&';
-    if (failed && failed !== chain) { dir = back; failed = 0; }
+    ended = sep;
     const loop = /^\s*(?:do\s+)?for\s+(\w+)\s+in\s+([^$`*?[]+)$/.exec(each);
     if (loop) { loops.set(loop[1], words(loop[2]).map((w) => w.text).slice(0, 20)); vars.set(loop[1], `$${loop[1]}`); continue; }
     if (/^\s*for\s+(\w+)/.test(each)) { const name = /for\s+(\w+)/.exec(each)[1]; vars.set(name, `$${name}`); loops.delete(name); }
@@ -121,7 +127,7 @@ function commands(raw, cwd, vars = new Map(), depth = 0, call = { chain: 0, made
     const bare = substitutions(blankData(piece)).reduce((text, sub) => text.replace(sub, ''), blankData(piece));
     const opens = (bare.match(/\(/g) || []).length;
     const closes = (bare.match(/\)/g) || []).length;
-    for (let k = closes; k < opens; k += 1) stack.push(dir);
+    for (let k = closes; k < opens; k += 1) stack.push({ dir, other });
     const list = words(piece.replace(/^\s*(?:(?:if|then|elif|else|do|while|until)\s+|[!{(]\s*)+/, '')).filter((w) => !w.input);
     const at = head(list);
     // Before a command an assignment holds for that command alone. One that can't be read is kept
@@ -140,26 +146,33 @@ function commands(raw, cwd, vars = new Map(), depth = 0, call = { chain: 0, made
     if (closes && args.length && !words_[args.length - 1].quoted) args[args.length - 1] = args[args.length - 1].replace(new RegExp(`\\){1,${closes}}$`), '');
     if (name === 'export') for (const a of args) { const m = /^(\w+)=([\s\S]*)$/.exec(a); if (m) vars.set(m[1], unread(m[2]) ? `$${m[1]}` : m[2]); }
     if (name === 'unset') for (const a of operands(args)) vars.set(a, '');
-    if (name) out.push({ name, args, cwd: dir, chain, vars: scope, fresh: call.made.has(dir), env: list.slice(0, at).map(value).join(' '), text: [name, ...args].join(' ') });
+    const places = other && other.chain !== chain && other.dir !== dir ? [dir, other.dir] : [dir];
+    if (name) for (const at_ of places) out.push({ name, args, cwd: at_, chain, vars: scope, fresh: call.made.has(at_), env: list.slice(0, at).map(value).join(' '), text: [name, ...args].join(' ') });
     if (dir && creates(name, args)) for (const a of operands(args)) for (const p of [a, path.basename(a, '.git')]) call.made.add(path.resolve(dir, p));
     if (name === 'cd') {
       const to = operands(args)[0] || (args.includes('-') ? '$OLDPWD' : home());
       const next = !unread(to) && (dir || path.isAbsolute(to)) ? path.resolve(dir || '/', to) : '';
-      if (next && !isDir(next) && !call.made.has(next)) { back = failed ? back : dir; failed = chain; }
+      const missing = Boolean(next) && !isDir(next);
+      if (other) {
+        const too = unread(to) ? '' : path.resolve(other.dir, to);
+        other = too && isDir(too) && sure ? { ...other, dir: too } : other;
+        if (other.dir === next) other = null;
+      } else if (dir && (missing || !sure)) other = { dir, chain, missing: missing && sure };
       dir = next;
-    }
+      if (missing) sure = false;
+    } else if (!/^(?:|set|true|:|echo|export|unset|pwd)$/.test(name)) sure = false;
     if (/^(?:ba|z|da|k)?sh$/.test(name)) {
       const c = args.findIndex((a) => /^-\w*c\w*$/.test(a));
-      if (c >= 0 && args[c + 1]) out.push(...commands(args[c + 1], dir, new Map(scope), depth + 1, call));
+      if (c >= 0 && args[c + 1]) for (const at_ of places) out.push(...commands(args[c + 1], at_, new Map(scope), depth + 1, call));
     }
     if (name === 'ssh') {
       // The far side's disk can't be read from here, so only rules that go by the words apply.
       const at = args.findIndex((a, k) => !a.startsWith('-') && !/^-[bcDEeFIiJLlmOopQRSWw]$/.test(args[k - 1] || ''));
       if (at >= 0 && args[at + 1]) out.push(...commands(args.slice(at + 1).join(' '), '', new Map(), depth + 1, call).map((c) => ({ ...c, remote: true })));
     }
-    if (name === 'eval') out.push(...commands(args.join(' '), dir, vars, depth + 1, call));
-    for (const s of substitutions(blankData(piece))) out.push(...commands(s.startsWith('`') ? s.slice(1, -1) : s.slice(2, -1), dir, new Map(vars), depth + 1, call));
-    for (let k = opens; k < closes && stack.length; k += 1) { dir = stack.pop(); failed = 0; }
+    if (name === 'eval') for (const at_ of places) out.push(...commands(args.join(' '), at_, vars, depth + 1, call));
+    for (const s of substitutions(blankData(piece))) for (const at_ of places) out.push(...commands(s.startsWith('`') ? s.slice(1, -1) : s.slice(2, -1), at_, new Map(vars), depth + 1, call));
+    for (let k = opens; k < closes && stack.length; k += 1) ({ dir, other } = stack.pop());
   }
 }
 
@@ -170,11 +183,12 @@ const creates = (name, args) => name === 'mkdir' || (/^(?:git|gh)$/.test(name) &
 
 // ---- Whose session is it?
 
-// The sessions tmux has now: none without a server, null when it can't tell.
+// The sessions tmux has now, as name => second of creation: none without a server, null when it
+// can't tell.
 function sessions() {
-  const r = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8', timeout: 2500, windowsHide: true });
-  if (r.status === 0) return lines(r.stdout);
-  return (r.error && r.error.code === 'ENOENT') || /no server running|error connecting/.test(r.stderr || '') ? [] : null;
+  const r = spawnSync('tmux', ['list-sessions', '-F', '#{session_created} #{session_name}'], { encoding: 'utf8', timeout: 2500, windowsHide: true });
+  if (r.status === 0) return new Map(lines(r.stdout).map((l) => [l.slice(l.indexOf(' ') + 1), Number(l.split(' ')[0])]));
+  return (r.error && r.error.code === 'ENOENT') || /no server running|error connecting/.test(r.stderr || '') ? new Map() : null;
 }
 
 function tmux({ args }, { book, id }) {
@@ -185,7 +199,8 @@ function tmux({ args }, { book, id }) {
   if (/^new(?:-session)?$/.test(verb)) {
     const fresh = option('s');
     // Only a session that isn't there yet can turn out to be this one's.
-    if (fresh && !unread(fresh) && !(sessions() || [fresh]).includes(fresh)) book.note(id, `tmux:${fresh}`);
+    const live = fresh && !unread(fresh) ? sessions() : null;
+    if (live && !live.has(fresh)) book.note(id, `new:${Math.floor(Date.now() / 1000)}:${fresh}`);
     return '';
   }
   if (verb === 'kill-server') return 'This ends every tmux session on this machine.';
@@ -197,9 +212,9 @@ function tmux({ args }, { book, id }) {
   const named = /^[%@$]/.test(target) ? (sh('tmux', ['display-message', '-p', '-t', target, '#{session_name}']) || target).trim() : target.replace(/^=/, '').replace(/[:.].*$/, '');
   const live = sessions();
   // tmux takes the start of a name for the whole of it.
-  const name = !live || live.includes(named) ? named : live.find((s) => s.startsWith(named)) || named;
+  const name = !live || live.has(named) ? named : [...live.keys()].find((s) => s.startsWith(named)) || named;
   if (book.has(`tmux:${name}`)) return '';
-  if (live && !/^[%@$]/.test(name) && !live.includes(name)) return '';
+  if (live && !/^[%@$]/.test(name) && !live.has(name)) return '';
   return { key: `tmux:${name}`, why: `This ${does} the tmux session "${name}", which this session did not start.` };
 }
 
@@ -322,10 +337,10 @@ const treeOf = (p) => (AGENT_TREE.exec(`${p || ''}/`) || [''])[0];
 function saves(verb, rest, here, seen) {
   const names = operands(rest.filter((a, k) => !/^-\w*m$|^--message$/.test(rest[k - 1] || '')));
   if (verb === 'add') {
-    if (!rest.includes('-n') && rest.some((a) => a === '-A' || a === '--all') && !names.length) seen.staged = here;
+    if (!rest.includes('-n') && rest.some((a) => a === '-A' || a === '--all') && !names.length) seen.staged.add(here);
   } else if (verb === 'commit') {
     if (rest.includes('--dry-run')) return;
-    if (seen.staged === here) seen.saved.set(here, 'all');
+    if (seen.staged.has(here)) seen.saved.set(here, 'all');
     else if (rest.some((a) => /^-[qsnve]*a|^--all$/.test(a))) seen.saved.set(here, 'tracked');
   } else if (/^(?:push|save|)$/.test(names[0] || '') && (names[0] === 'save' || names.length < 2) && !rest.some((a) => /^(?:-[pSk]|--patch|--staged|--keep-index|--pathspec-\S+)$/.test(a))) {
     seen.saved.set(here, rest.some((a) => /^(?:-\w*[ua]|--include-untracked|--all)$/.test(a)) ? 'all' : 'tracked');
@@ -416,11 +431,11 @@ function push(given, dir, chain, seen, fresh) {
 
 // Why deleting p, or with a glob part of what is in p, loses something; or ''. whole means all
 // that is in p goes, not only what a name or a test picks.
-function gone(p, whole, { book }, picked = p) {
+function gone(p, whole, picked = p) {
   if (isTemp(p) || !fs.existsSync(p)) return '';
   const parts = p.split(path.sep);
   if (parts.some((part) => /^(?:live|prod|production)$/i.test(part))) return `This deletes ${picked}, which looks like part of a live site's folder.`;
-  if (REBUILT.test(parts[parts.length - 1]) || book.has(`dir:${p}`)) return '';
+  if (REBUILT.test(parts[parts.length - 1])) return '';
   const inHome = (q) => { const rel = path.relative(home(), q); return rel && !rel.startsWith('..') ? rel.split(path.sep) : []; };
   const at = inHome(picked);
   const state = /^\.(?:ssh|gnupg)$/.test(at[0] || '') || (/^\.(?:claude|codex|dami|t3|config|vibe)$/.test(at[0] || '') && at.length < 4 && (at.length === 1 || /^(?:projects|sessions|skills|agents|hooks|plugins|userdata|[.*?]+)$/.test(at[1])));
@@ -429,24 +444,24 @@ function gone(p, whole, { book }, picked = p) {
   const top = inHome(p);
   const repos = [p, ...(top.length < 3 ? children(p) : [])].filter((d) => fs.existsSync(path.join(d, '.git')));
   for (const d of repos) { const why = unsaved(d); if (why) return `This deletes ${d}, which ${why}.`; }
-  return top.length === 1 && !top[0].startsWith('.') && !repos.length ? `This deletes ${p}, a top-level folder in your home that this session did not make.` : '';
+  return top.length === 1 && !top[0].startsWith('.') && !repos.length ? `This deletes ${p}, a top-level folder in your home.` : '';
 }
 
-function remove({ args, cwd }, ctx) {
+function remove({ args, cwd }) {
   if (!args.some((a) => /^-\w*[rR]/.test(a) || a === '--recursive')) return '';
   for (const a of operands(args)) {
     if (unread(a) || (!cwd && !path.isAbsolute(a))) continue;
     // A glob is judged by the folder it empties; x/* and x/.* empty all of it.
     const glob = /(?:^|\/)[^/]*[*?[{].*$/.exec(a);
     const p = path.resolve(cwd || '/', (glob ? a.slice(0, glob.index) : a) || (a.startsWith('/') ? '/' : '.'));
-    const why = gone(p, !glob || /^\/?[.*?[\]!{},]+\/?$/.test(glob[0]), ctx, path.resolve(cwd || '/', a));
+    const why = gone(p, !glob || /^\/?[.*?[\]!{},]+\/?$/.test(glob[0]), path.resolve(cwd || '/', a));
     if (why) return why;
   }
   return '';
 }
 
 // A find that deletes is judged by what it would delete, which the same find can list.
-function find({ args, cwd }, ctx) {
+function find({ args, cwd }) {
   if (!args.includes('-delete')) return '';
   const at = args.findIndex((a) => /^[-(!]/.test(a));
   const roots = (at > 0 ? args.slice(0, at) : ['.']).filter((a) => !unread(a) && (cwd || path.isAbsolute(a))).map((a) => path.resolve(cwd || '/', a));
@@ -455,7 +470,7 @@ function find({ args, cwd }, ctx) {
   const files = listed === null ? null : lines(listed);
   for (const root of roots) {
     const whole = !files || files.some((f) => f === root || /\/\.git(?:\/|$)/.test(f));
-    const why = files && !files.length ? '' : gone(root, whole, ctx);
+    const why = files && !files.length ? '' : gone(root, whole);
     if (why) return why;
     const top = files && files.length && !isTemp(root) && isDir(root) ? (sh('git', ['-C', root, 'rev-parse', '--show-toplevel']) || '').trim() : '';
     const lost = top ? changes(top, true).filter((c) => { const q = path.join(top, c); return files.some((f) => f === q || (c.endsWith('/') && f.startsWith(q))); }) : [];
@@ -523,7 +538,7 @@ function verdict(input) {
   const raw = String((input.tool_input || {}).command || '');
   const cwd = input.cwd || process.cwd();
   const id = String(input.tool_use_id || '').replace(/[^\w-]/g, '');
-  const ctx = { raw, id, cwd, session: input.session_id, agent: input.agent_id, book: ledger(input.session_id), seen: { liveEnv: '', staged: '', saved: new Map(), branch: new Map() } };
+  const ctx = { raw, id, cwd, session: input.session_id, agent: input.agent_id, book: ledger(input.session_id), seen: { liveEnv: '', staged: new Set(), saved: new Map(), branch: new Map() } };
   const found = new Map();
   const began = Date.now();
   for (const cmd of commands(raw, cwd)) {
@@ -531,7 +546,6 @@ function verdict(input) {
     if (found.size >= MAX_REASONS || (found.size && Date.now() - began > 4000)) break;
     const file = /^(?:\.|source)$/.test(cmd.name) ? cmd.args[0] : (/(?:--env-file[= ]|\b(?:dotenvx?|env-cmd)\s(?:.*?\s)?-[ef]\s*)(\S+)/.exec(cmd.text) || [])[1];
     if (file && LIVE.test(path.basename(file))) ctx.seen.liveEnv = path.basename(file);
-    if (cmd.cwd && creates(cmd.name, cmd.args)) for (const a of operands(cmd.args)) { const p = path.resolve(cmd.cwd, a); if (!unread(a) && !fs.existsSync(p)) ctx.book.note(id, `dir:${p}`); }
     const rule = Object.hasOwn(RULES, cmd.name) && (!cmd.remote || RULES[cmd.name] === service) ? RULES[cmd.name] : null;
     const reason = (rule && rule(cmd, ctx)) || deploy(cmd) || database(cmd, ctx) || host(cmd);
     if (reason) found.set(reason.why || reason, reason.key);

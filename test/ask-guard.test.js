@@ -21,7 +21,8 @@ const home = path.join(base, 'home');
 const bin = path.join(base, 'bin');
 for (const d of [home, bin, path.join(base, 'tmp')]) fs.mkdirSync(d);
 // A tmux that lists the sessions in a file and runs nothing.
-const sessions = (...names) => fs.writeFileSync(path.join(base, 'sessions'), names.map((s) => `${s}\n`).join(''));
+const now = () => Math.floor(Date.now() / 1000);
+const sessions = (...names) => fs.writeFileSync(path.join(base, 'sessions'), names.map((s) => (Array.isArray(s) ? `${s[1]} ${s[0]}\n` : `1 ${s}\n`)).join(''));
 sessions('theirs', 'mine');
 fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\n[ "$1" = list-sessions ] && cat "${base}/sessions"\nexit 0\n`, { mode: 0o755 });
 test.after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -73,7 +74,7 @@ test('incident 2026-12-08: Ctrl-C into a tmux session this one did not start', (
 
 test('a tmux session this one started, a missing one and a private server pass', () => {
   const own = { session: 'own' };
-  runs('tmux new-session -d -s fresh "npm run dev"', () => sessions('theirs', 'mine', 'fresh'), own);
+  runs('tmux new-session -d -s fresh "npm run dev"', () => sessions('theirs', 'mine', ['fresh', now()]), own);
   passes('tmux send-keys -t fresh:0.1 Enter', own);
   assert.match(asks('tmux send-keys -t fresh Enter', { session: 'other' }), /"fresh"/);
   sessions('theirs', 'mine');
@@ -90,6 +91,9 @@ test('a tmux session is not this one\'s when its creation failed, was skipped or
   passes('tmux new-session -d -s later', o);
   sessions('theirs', 'mine', 'later');
   assert.match(asks('tmux send-keys -t later Enter', o), /"later"/);
+  // Skipped, and then an older session took the name.
+  runs('false && tmux new-session -d -s moved; tmux rename-session -t theirs moved', () => sessions('moved', 'mine'), o);
+  assert.match(asks('tmux send-keys -t moved Enter', o), /"moved"/);
   sessions('theirs', 'mine');
 });
 
@@ -200,9 +204,11 @@ test('a cd that fails leaves the shell where it was', () => {
   fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
   const o = { cwd: dir };
   for (const c of ['cd /missing; git reset --hard', 'cd missing && ls\ngit reset --hard', 'cd missing || true; git checkout .']) assert.match(asks(c, o), /uncommitted/, c);
-  passes('cd missing && git reset --hard', o);
-  passes('mkdir -p new; cd new; git init -q; git reset --hard', o);
-  passes(`git clone -q ${dir} copy; cd copy; git reset --hard`, o);
+  // A mkdir can fail and a cd can be skipped, so the folder it left still counts.
+  const clean = repo();
+  for (const c of ['mkdir /missing/child; cd /missing/child; git reset --hard', 'mkdir -p new; cd new; git reset --hard', `false && cd ${clean}; git reset --hard`, `cd ${clean} && cd missing; cd ${dir}; git reset --hard`]) assert.match(asks(c, o), /uncommitted/, c);
+  assert.match(asks(`cd missing; cd ${dir}; git reset --hard`, { cwd: clean }), /uncommitted/);
+  for (const c of ['cd missing && git reset --hard', 'cd missing || exit 1; git reset --hard', 'mkdir -p new && cd new && git init -q && git reset --hard', `cd ${clean}; git reset --hard`, `(cd ${clean} && git reset --hard)`, `cd missing; cd ${clean}; git reset --hard`]) passes(c, o);
 });
 
 test('a worker resetting its own isolated worktree passes', () => {
@@ -254,21 +260,16 @@ test('find -delete is judged by the files it would delete', () => {
   assert.ok(fs.existsSync(path.join(dir, 'work.md')), 'looking deletes nothing');
 });
 
-test('top-level home folders and agent state ask unless this session made them', () => {
+test('top-level home folders and agent state ask, whoever made them', () => {
   for (const d of ['clients', '.claude/projects/-root-x', '.ssh']) fs.mkdirSync(path.join(home, d), { recursive: true });
   assert.match(asks('rm -rf ~/clients'), /clients/);
   assert.match(asks('rm -r $HOME/.claude/projects/-root-x'), /projects/);
   assert.match(asks('rm -rf ~/.ssh'), /\.ssh/);
   for (const c of ['rm -rf ~/.ssh/*', 'rm -rf ~/.claude/projects/*', 'rm -rf ~/.claude/*', 'cd ~/.ssh && rm -rf *']) assert.match(asks(c), /nowhere else/, c);
-  const o = { session: 'dirs' };
-  runs('mkdir -p ~/spike && cd ~/spike', () => fs.mkdirSync(path.join(home, 'spike')), o);
-  passes('rm -rf ~/spike', o);
-  // One that was there already, or that never got made, is not this session's.
-  runs('mkdir -p ~/clients; true', () => {}, o);
-  assert.match(asks('rm -rf ~/clients', o), /clients/);
-  runs('false && mkdir ~/late; true', () => {}, o);
-  fs.mkdirSync(path.join(home, 'late'));
-  assert.match(asks('rm -rf ~/late', o), /late/);
+  // Having made a folder says nothing about what was moved into it since.
+  runs('false && mkdir ~/spike; mv ~/clients ~/spike', () => fs.renameSync(path.join(home, 'clients'), path.join(home, 'spike')), { session: 'dirs' });
+  assert.match(asks('rm -rf ~/spike', { session: 'dirs' }), /spike/);
+  fs.mkdirSync(path.join(home, 'clients'));
   passes('rm -rf ~/.cache/pip ~/clients/dist');
   passes(`rm -rf ${path.join(base, 'tmp')}/x /tmp/whatever`);
 });
