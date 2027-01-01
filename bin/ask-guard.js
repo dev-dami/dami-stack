@@ -314,8 +314,8 @@ function database(cmd, { seen, raw }) {
   const text = list.join(' ');
   if (client >= 0) {
     // Who made a database, and on which server, can't be told from here, so every drop asks.
-    // Without SQL of its own a client reads it from a pipe or a heredoc, somewhere in the call.
-    const inline = cmd.args.some((a) => /^(?:-\w*[ce]|--command|--execute)(?:=|$)/.test(a)) || /drop\s+database/i.test(text);
+    // A client with no drop among its own words may read one from a pipe or a heredoc, somewhere in the call.
+    const inline = /drop\s+database/i.test(text);
     const sql = inline ? text : `${text}\n${raw.replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a, b) => cmd.vars.get(a || b) || all)}`;
     for (const m of sql.matchAll(/(?:drop\s+database\s+(?:if\s+exists\s+)?|dropdb\s+(?:-\S+\s+)*)["']?(?!if\s)([\w$`({-]+)/gi)) {
       if (unread(m[1]) && !SCRATCH_DB.test(m[1])) return 'This drops a database whose name can\'t be read from the command.';
@@ -454,10 +454,20 @@ function switches(rest, dir, chain, seen) {
   const makes = rest.findIndex((a) => /^-[bBcC]$/.test(a));
   const named = makes >= 0 ? rest[makes + 1] : rest.find((a) => a === '-' || !a.startsWith('-'));
   if (!named || unread(named)) return;
-  const to = named === '-' ? (sh('git', ['-C', dir, 'rev-parse', '--abbrev-ref', '@{-1}']) || '').trim() : named;
+  const now = branches(dir, chain, seen);
+  // `-` is the branch before the last switch: one from this call, or the one git remembers.
+  const last = seen.branch.get(dir);
+  if (named === '-') {
+    const back = last ? last.before : [];
+    const known = last && last.chain === chain && back.length === 1;
+    const to = known ? [] : [(sh('git', ['-C', dir, 'rev-parse', '--abbrev-ref', '@{-1}']) || '').trim()];
+    const all = [...back, ...to];
+    seen.branch.set(dir, { to: all[0], chain: all.length === 1 ? chain : 0, before: [...new Set([...all.slice(1), ...now])] });
+    return;
+  }
   // git checkout x may also mean a file or a commit, so only a branch that is there is certain.
-  const sure = makes >= 0 || sh('git', ['-C', dir, 'rev-parse', '-q', '--verify', `refs/heads/${to}`]) !== null;
-  seen.branch.set(dir, { to, chain: sure ? chain : 0, before: branches(dir, chain, seen) });
+  const sure = makes >= 0 || sh('git', ['-C', dir, 'rev-parse', '-q', '--verify', `refs/heads/${named}`]) !== null;
+  seen.branch.set(dir, { to: named, chain: sure ? chain : 0, before: now });
 }
 
 // The remote's default branch, or '' when it gives no answer. What the last clone or fetch noted

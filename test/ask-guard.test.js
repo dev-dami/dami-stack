@@ -164,7 +164,7 @@ test('test databases pass, and a database made earlier is still asked about', ()
   runs('psql -c "create database shop_w1"', () => {}, { session: 'db' });
   assert.match(asks('psql -h other -c "drop database shop_w1"', { session: 'db' }), /shop_w1/);
   // SQL from a pipe or a heredoc is read too, whatever the address.
-  for (const c of ['psql -h db <<SQL\nDROP DATABASE orders;\nSQL', 'echo "drop database orders" | psql -h db', 'DB=orders; psql <<SQL\ndrop database $DB;\nSQL']) assert.match(asks(c), /database "orders"/, c);
+  for (const c of ['psql -h db <<SQL\nDROP DATABASE orders;\nSQL', 'echo "drop database orders" | psql -h db', 'DB=orders; psql <<SQL\ndrop database $DB;\nSQL', 'psql -h db -e <<SQL\nDROP DATABASE orders;\nSQL']) assert.match(asks(c), /database "orders"/, c);
   passes('psql -h db <<SQL\nDROP DATABASE shop_test;\nSQL');
   passes('git commit -m "drop table users on shop_live, vercel rollback, tmux kill-server"');
 });
@@ -352,6 +352,9 @@ test('the default branch is found by what the remote says, and HEAD by what is c
   for (const c of ['git switch main && git push -f origin HEAD', 'git checkout -q main; git push -f', 'git switch main; git switch agent/y; git push -f origin HEAD', 'git checkout a.txt && git switch main && git push -f origin @']) assert.match(asks(c, { cwd: dir }), /main on the remote\./, c);
   git(dir, 'checkout', '-q', 'main');
   passes('git switch agent/y && git push -f origin HEAD', { cwd: dir });
+  // `-` goes back to where this call came from, not to what git remembered before it.
+  for (const c of ['git switch agent/y && git switch - && git push -f origin HEAD', 'git switch agent/y; git switch -; git push -f origin HEAD', 'git switch agent/y && git switch - && git switch - && git switch - && git push -f']) assert.match(asks(c, { cwd: dir }), /main on the remote\./, c);
+  for (const c of ['git switch - && git push -f origin HEAD', 'git switch agent/y && git switch - && git switch - && git push -f origin HEAD']) passes(c, { cwd: dir });
   assert.match(asks('git checkout gone.txt && git push -f origin HEAD', { cwd: dir }), /main on the remote\./);
 });
 
