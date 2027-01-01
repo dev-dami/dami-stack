@@ -201,9 +201,10 @@ test('only a save that surely kept everything lets the next command through', ()
   const dir = repo();
   const o = { cwd: dir };
   fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
-  for (const c of ['git commit -qm x && git reset --hard', 'git add b.txt && git commit -qm x && git reset --hard', 'git commit -qam x; git reset --hard', 'git stash pop && git reset --hard', 'git stash && git stash pop && git reset --hard', 'git stash push b.txt && git reset --hard', 'git stash -k && git checkout .', 'git commit --dry-run -a && git reset --hard', 'git add -A && git commit -qm x -- b.txt && git reset --hard', 'git add -A && git commit -qm x b.txt && git reset --hard']) assert.match(asks(c, o), /uncommitted/, c);
+  for (const c of ['git commit -qm x && git reset --hard', 'git add b.txt && git commit -qm x && git reset --hard', 'git commit -qam x; git reset --hard', 'git stash pop && git reset --hard', 'git stash && git stash pop && git reset --hard', 'git stash push b.txt && git reset --hard', 'git stash -k && git checkout .', 'git commit --dry-run -a && git reset --hard', 'git add -A && git commit -qm x -- b.txt && git reset --hard', 'git add -A && git commit -qm x b.txt && git reset --hard', 'git add -A && git commit -qo --amend -m x && git reset --hard', 'git add -A && git commit --onl --amend -m x && git reset --hard', 'git add -An && git commit -qm x && git reset --hard', 'git stash -qk && git reset --hard']) assert.match(asks(c, o), /uncommitted/, c);
   passes('git add -A && git commit -qm x && git reset --hard origin/main', o);
   passes('git stash push -m "wip" && git reset --hard', o);
+  for (const c of ['git add -A && git commit -q --amend --no-edit && git reset --hard', 'git add --all && git commit -m "-o is an option" && git reset --hard', 'git commit -a --no-verify -m x && git reset --hard', 'git stash -qu && git reset --hard && git clean -fd']) passes(c, o);
   git(dir, 'stash');
   assert.match(asks('git commit -qam x && git stash clear', o), /the only git stash/);
   const wt = path.join(home, 'code', 'saved-wt');

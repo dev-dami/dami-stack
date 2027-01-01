@@ -349,20 +349,30 @@ function unsaved(dir) {
 const branchOf = (dir) => (dir && sh('git', ['-C', dir, 'branch', '--show-current']) || '').trim();
 const treeOf = (p) => (AGENT_TREE.exec(`${p || ''}/`) || [''])[0];
 
+// The options that leave a save whole. Any other, alone or in a cluster like -qo, may leave some out.
+const WHOLE = {
+  add: /^(?:-[Avf]+|--all|--verbose|--force)$/,
+  commit: /^(?:-[aqsnve]*(?:[mFC].*)?|--(?:all|quiet|signoff|no-verify|verbose|amend|edit|no-edit|allow-empty|allow-empty-message|reset-author|no-gpg-sign|(?:message|file|author|date)(?:=[\s\S]*)?))$/s,
+  stash: /^(?:-[qua]*(?:m.*)?|--(?:quiet|include-untracked|all|message(?:=[\s\S]*)?))$/s,
+};
+
 // What a command of this chain has put away for dir: 'tracked' files, or 'all' with new ones.
 // Only what surely holds everything counts, and only while && carries it: a commit can fail.
 function saves(verb, rest, here, seen) {
-  const names = operands(rest.filter((a, k) => !/^(?:-\w*[mFC]|--message|--file|--author|--date)$/.test(rest[k - 1] || '')));
+  const given = rest.filter((a, k) => !/^(?:-[a-zA-Z]*[mFC]|--message|--file|--author|--date)$/.test(rest[k - 1] || ''));
+  const names = operands(given);
+  const has = (short, long) => given.some((a) => a === long || new RegExp(`^-[a-ln-zA-BD-EG-Z]*${short}`).test(a));
+  if (verb === 'stash' && /^(?:pop|apply|branch)$/.test(names[0])) seen.saved.delete(here);
+  if (!given.every((a) => !a.startsWith('-') || WHOLE[verb].test(a))) return;
   if (verb === 'add') {
-    if (!rest.includes('-n') && rest.some((a) => a === '-A' || a === '--all') && !names.length) seen.staged.add(here);
+    if (has('A', '--all') && !names.length) seen.staged.add(here);
   } else if (verb === 'commit') {
-    // With paths, or picking by hand, a commit takes only part of what is there.
-    if (names.length || rest.some((a) => /^(?:-[op]|--only|--patch|--interactive|--dry-run|--pathspec-\S+)$/.test(a))) return;
+    if (names.length) return;
     if (seen.staged.has(here)) seen.saved.set(here, 'all');
-    else if (rest.some((a) => /^-[qsnve]*a|^--all$/.test(a))) seen.saved.set(here, 'tracked');
-  } else if (/^(?:push|save|)$/.test(names[0] || '') && (names[0] === 'save' || names.length < 2) && !rest.some((a) => /^(?:-[pSk]|--patch|--staged|--keep-index|--pathspec-\S+)$/.test(a))) {
-    seen.saved.set(here, rest.some((a) => /^(?:-\w*[ua]|--include-untracked|--all)$/.test(a)) ? 'all' : 'tracked');
-  } else if (/^(?:pop|apply|branch)$/.test(names[0])) seen.saved.delete(here);
+    else if (has('a', '--all')) seen.saved.set(here, 'tracked');
+  } else if (/^(?:push|save|)$/.test(names[0] || '') && (names[0] === 'save' || names.length < 2)) {
+    seen.saved.set(here, has('[ua]', '--include-untracked') || given.includes('--all') ? 'all' : 'tracked');
+  }
 }
 
 function git({ args, cwd, chain, fresh }, ctx) {
