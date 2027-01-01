@@ -28,8 +28,8 @@ const AGENT_TREE = /^.*(?:\/\.claude\/worktrees\/|\/\.dami\/hub\/[^/]+\/worktree
 const STATE_MAX_AGE = 14 * 86400000;
 const MAX_REASONS = 5;
 
-const sh = (cmd, args, cwd) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 2500, windowsHide: true, env: { ...withoutRepoEnv(), GIT_TERMINAL_PROMPT: '0' } });
+const sh = (cmd, args, cwd, timeout = 2500) => {
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout, windowsHide: true, env: { ...withoutRepoEnv(), GIT_TERMINAL_PROMPT: '0' } });
   return r.status === 0 ? r.stdout : null;
 };
 const lines = (text) => (text || '').split('\n').filter(Boolean);
@@ -151,8 +151,9 @@ function commands(raw, cwd, vars = new Map(), depth = 0, call = { chain: 0, made
     if (closes && args.length && !words_[args.length - 1].quoted) args[args.length - 1] = args[args.length - 1].replace(new RegExp(`\\){1,${closes}}$`), '');
     if (name === 'export') for (const a of args) { const m = /^(\w+)=([\s\S]*)$/.exec(a); if (m) vars.set(m[1], unread(m[2]) ? `$${m[1]}` : m[2]); }
     if (name === 'unset') for (const a of operands(args)) vars.set(a, '');
+    const writes = list.some((w) => w.redirect && !/^\/dev\//.test(w.text) && !isTemp(path.resolve(dir || '/', value(w))));
     const places = other && other.chain !== chain && other.dir !== dir ? [dir, other.dir] : [dir];
-    if (name) for (const at_ of places) out.push({ name, args, cwd: at_, chain, vars: scope, fresh: call.made.has(at_), env: list.slice(0, at).map(value).join(' '), text: [name, ...args].join(' ') });
+    if (name) for (const at_ of places) out.push({ name, args, cwd: at_, chain, vars: scope, fresh: call.made.has(at_), writes, env: list.slice(0, at).map(value).join(' '), text: [name, ...args].join(' ') });
     if (dir && creates(name, args)) for (const a of operands(args)) for (const p of [a, path.basename(a, '.git')]) call.made.add(path.resolve(dir, p));
     if (name === 'cd') {
       const to = operands(args)[0] || (args.includes('-') ? '$OLDPWD' : home());
@@ -313,7 +314,10 @@ function database(cmd, { seen, raw }) {
   const text = list.join(' ');
   if (client >= 0) {
     // Who made a database, and on which server, can't be told from here, so every drop asks.
-    for (const m of text.matchAll(/(?:drop\s+database\s+(?:if\s+exists\s+)?|dropdb\s+(?:-\S+\s+)*)["']?(?!if\s)([\w$`({-]+)/gi)) {
+    // Without SQL of its own a client reads it from a pipe or a heredoc, somewhere in the call.
+    const inline = cmd.args.some((a) => /^(?:-\w*[ce]|--command|--execute)(?:=|$)/.test(a)) || /drop\s+database/i.test(text);
+    const sql = inline ? text : `${text}\n${raw.replace(/\$\{(\w+)\}|\$(\w+)/g, (all, a, b) => cmd.vars.get(a || b) || all)}`;
+    for (const m of sql.matchAll(/(?:drop\s+database\s+(?:if\s+exists\s+)?|dropdb\s+(?:-\S+\s+)*)["']?(?!if\s)([\w$`({-]+)/gi)) {
       if (unread(m[1]) && !SCRATCH_DB.test(m[1])) return 'This drops a database whose name can\'t be read from the command.';
       if (!SCRATCH_DB.test(m[1])) return `This drops the database "${m[1]}".`;
     }
@@ -332,7 +336,17 @@ function database(cmd, { seen, raw }) {
 
 const rebuilt = (file) => file.split('/').some((part) => REBUILT.test(part));
 // Build output is left out only while git doesn't track it: a tracked build/ is source.
-const changes = (dir, untracked) => lines(sh('git', ['-C', dir, 'status', '--porcelain', `--untracked-files=${untracked ? 'normal' : 'no'}`])).filter((l) => !l.startsWith('??') || !rebuilt(l)).map((l) => l.slice(3));
+function changes(dir, untracked) {
+  // -z gives names as they are, where the plain output quotes é.txt; a rename adds its old name.
+  const entries = (sh('git', ['-C', dir, 'status', '--porcelain', '-z', `--untracked-files=${untracked ? 'normal' : 'no'}`]) || '').split('\0');
+  const files = [];
+  for (let k = 0; k < entries.length; k += 1) {
+    const file = entries[k].slice(3);
+    if (file && !(entries[k].startsWith('??') && rebuilt(file))) files.push(file);
+    if (/^(?:[RC]|.[RC])/.test(entries[k])) k += 1;
+  }
+  return files;
+}
 const unpushed = (dir, ...refs) => Number((sh('git', ['-C', dir, 'rev-list', '--count', ...refs]) || '0').trim());
 
 // Why deleting this checkout loses work, or ''.
@@ -348,6 +362,11 @@ function unsaved(dir) {
 
 const branchOf = (dir) => (dir && sh('git', ['-C', dir, 'branch', '--show-current']) || '').trim();
 const treeOf = (p) => (AGENT_TREE.exec(`${p || ''}/`) || [''])[0];
+
+// Commands that leave no new work behind in a checkout.
+const KEEPS = /^(?:cd|echo|printf|true|:|pwd|test|\[|\[\[|export|set|unset|ls|cat|head|tail|grep|rg|wc|sleep|date|sort|uniq|cut|gh)$/;
+const GIT_KEEPS = /^(?:add|commit|stash|status|log|diff|show|fetch|push|pull|rebase|reset|clean|checkout|switch|branch|worktree|rev-parse|rev-list|merge-base|ls-files|describe|config|tag|remote)$/;
+const subcommand = (args) => args.find((a, k) => !a.startsWith('-') && !/^(?:-[Cc]|--git-dir|--work-tree)$/.test(args[k - 1] || '')) || '';
 
 // The options that leave a save whole. Any other, alone or in a cluster like -qo, may leave some out.
 const WHOLE = {
@@ -390,7 +409,7 @@ function git({ args, cwd, chain, fresh }, ctx) {
   if (/^(?:add|commit)$/.test(verb)) return '';
   if (verb === 'push') return push(rest, dir, chain, seen, fresh);
   if (!dir) return '';
-  if (/^(?:checkout|switch)$/.test(verb)) { const to = rest[rest.findIndex((a) => /^-[bBcC]$/.test(a)) + 1]; if (to && !to.startsWith('-') && rest.some((a) => /^-[bBcC]$/.test(a))) seen.branch.set(dir, { to, chain }); }
+  if (/^(?:checkout|switch)$/.test(verb)) switches(rest, dir, chain, seen);
   if (verb === 'stash' && names[0] === 'clear') {
     const stashes = lines(sh('git', ['-C', dir, 'stash', 'list']));
     return stashes.length ? `This deletes ${stashes.length === 1 ? 'the only git stash' : `all ${stashes.length} git stashes`} in ${dir}, shared by every worktree.` : '';
@@ -422,11 +441,31 @@ function git({ args, cwd, chain, fresh }, ctx) {
   return '';
 }
 
-// The remote's default branch: from the last clone or fetch, else from the remote, else ''.
+// The branches dir may be on at this point of the call. A switch earlier in it surely worked only
+// for what && ties to it; otherwise the branch before it is possible too.
+function branches(dir, chain, seen) {
+  const last = seen.branch.get(dir);
+  if (!last) return [branchOf(dir)];
+  return last.chain === chain ? [last.to] : [...new Set([last.to, ...last.before])];
+}
+
+function switches(rest, dir, chain, seen) {
+  if (rest.includes('--')) return;
+  const makes = rest.findIndex((a) => /^-[bBcC]$/.test(a));
+  const named = makes >= 0 ? rest[makes + 1] : rest.find((a) => a === '-' || !a.startsWith('-'));
+  if (!named || unread(named)) return;
+  const to = named === '-' ? (sh('git', ['-C', dir, 'rev-parse', '--abbrev-ref', '@{-1}']) || '').trim() : named;
+  // git checkout x may also mean a file or a commit, so only a branch that is there is certain.
+  const sure = makes >= 0 || sh('git', ['-C', dir, 'rev-parse', '-q', '--verify', `refs/heads/${to}`]) !== null;
+  seen.branch.set(dir, { to, chain: sure ? chain : 0, before: branches(dir, chain, seen) });
+}
+
+// The remote's default branch, or '' when it gives no answer. What the last clone or fetch noted
+// down may be out of date, so the remote itself is asked.
 function defaultBranch(dir, remote) {
   if (!dir) return '';
-  const known = (sh('git', ['-C', dir, 'symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`]) || '').trim();
-  return known ? known.slice(remote.length + 1) : (/^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(sh('git', ['-C', dir, '-c', 'credential.interactive=false', 'ls-remote', '--symref', '--', remote, 'HEAD']) || '') || [])[1] || '';
+  const said = sh('git', ['-C', dir, '-c', 'credential.interactive=false', 'ls-remote', '--symref', '--', remote, 'HEAD'], undefined, 4000);
+  return (/^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(said || '') || [])[1] || '';
 }
 
 function push(given, dir, chain, seen, fresh) {
@@ -437,21 +476,21 @@ function push(given, dir, chain, seen, fresh) {
   const [remote = 'origin', ...named] = operands(rest);
   if (!force && !drop && !named.some((r) => /^[+:]/.test(r))) return '';
   if (force && rest.some((a) => a === '--all' || a === '--branches')) return 'This rewrites the history of every branch on the remote.';
-  // A branch made earlier in the call; if && doesn't prove it was, the one there now counts too.
-  const made = seen.branch.get(dir);
-  const now = [...(made ? [made.to] : []), ...(made && made.chain === chain ? [] : [branchOf(dir)])];
+  const now = branches(dir, chain, seen);
   const refs = named.length ? named : ['HEAD'];
-  if (!named.length && dir && !made) {
-    const to = (sh('git', ['-C', dir, 'rev-parse', '--abbrev-ref', '@{push}']) || '').trim();
-    if (to.startsWith(`${remote}/`)) refs[0] = `HEAD:${to.slice(remote.length + 1)}`;
-  }
+  // A bare push goes where the branch is set up to push, which can have another name.
+  const sent = (branch) => {
+    if (named.length || !dir || !branch) return branch;
+    const to = (sh('git', ['-C', dir, 'rev-parse', '--abbrev-ref', `${branch}@{push}`]) || '').trim();
+    return to.startsWith(`${remote}/`) ? to.slice(remote.length + 1) : branch;
+  };
   let head_;
   for (const ref of refs) {
     const gone = drop || ref.startsWith(':');
     if (!force && !gone && !ref.startsWith('+')) continue;
     // The colon in ${x#*:} is not the one between source and destination.
     const to = (unread(ref) ? (/:([\w./-]+)$/.exec(ref) || ['', ref])[1] : ref.replace(/^\+/, '').split(':').pop()).replace(/^refs\/heads\//, '');
-    for (const branch of /^(?:HEAD|@)$/.test(to) ? now : [to]) {
+    for (const branch of /^(?:HEAD|@)$/.test(to) ? now.map(sent) : [to]) {
       const does = gone ? 'deletes the branch' : 'rewrites the history of';
       // A known folder with no branch checked out has nothing a bare push or HEAD could send.
       if (!branch && dir && !fresh) continue;
@@ -501,8 +540,8 @@ function find({ args, cwd }) {
   const at = args.findIndex((a) => /^[-(!]/.test(a));
   const roots = (at > 0 ? args.slice(0, at) : ['.']).filter((a) => !unread(a) && (cwd || path.isAbsolute(a))).map((a) => path.resolve(cwd || '/', a));
   const runs = args.some((a) => /^-(?:exec|ok|fprint|fls)/.test(a));
-  const listed = runs || !roots.length ? null : sh('find', [...roots, ...args.slice(Math.max(at, 0)).map((a) => (a === '-delete' ? '-print' : a))], cwd || '/');
-  const files = listed === null ? null : lines(listed);
+  const listed = runs || !roots.length ? null : sh('find', [...roots, ...args.slice(Math.max(at, 0)).map((a) => (a === '-delete' || a === '-print' ? '-print0' : a))], cwd || '/');
+  const files = listed === null ? null : listed.split('\0').filter(Boolean);
   for (const root of roots) {
     const whole = !files || files.some((f) => f === root || /\/\.git(?:\/|$)/.test(f));
     const why = files && !files.length ? '' : gone(root, whole);
@@ -584,6 +623,8 @@ function verdict(input) {
     const rule = Object.hasOwn(RULES, cmd.name) && (!cmd.remote || RULES[cmd.name] === service) ? RULES[cmd.name] : null;
     const reason = (rule && rule(cmd, ctx)) || deploy(cmd) || database(cmd, ctx) || host(cmd);
     if (reason) found.set(reason.why || reason, reason.key);
+    // A save covers what was there, not what a later command writes.
+    if (cmd.writes || !(cmd.name === 'git' ? GIT_KEEPS.test(subcommand(cmd.args)) : KEEPS.test(cmd.name))) { ctx.seen.saved.clear(); ctx.seen.staged.clear(); }
   }
   for (const key of found.values()) if (key) ctx.book.note(id, key);
   return found.size ? { why: [...found.keys()].join(' ') } : null;

@@ -163,6 +163,9 @@ test('test databases pass, and a database made earlier is still asked about', ()
   // The same name on another server is another database, so having made one proves nothing.
   runs('psql -c "create database shop_w1"', () => {}, { session: 'db' });
   assert.match(asks('psql -h other -c "drop database shop_w1"', { session: 'db' }), /shop_w1/);
+  // SQL from a pipe or a heredoc is read too, whatever the address.
+  for (const c of ['psql -h db <<SQL\nDROP DATABASE orders;\nSQL', 'echo "drop database orders" | psql -h db', 'DB=orders; psql <<SQL\ndrop database $DB;\nSQL']) assert.match(asks(c), /database "orders"/, c);
+  passes('psql -h db <<SQL\nDROP DATABASE shop_test;\nSQL');
   passes('git commit -m "drop table users on shop_live, vercel rollback, tmux kill-server"');
 });
 
@@ -201,9 +204,10 @@ test('only a save that surely kept everything lets the next command through', ()
   const dir = repo();
   const o = { cwd: dir };
   fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
-  for (const c of ['git commit -qm x && git reset --hard', 'git add b.txt && git commit -qm x && git reset --hard', 'git commit -qam x; git reset --hard', 'git stash pop && git reset --hard', 'git stash && git stash pop && git reset --hard', 'git stash push b.txt && git reset --hard', 'git stash -k && git checkout .', 'git commit --dry-run -a && git reset --hard', 'git add -A && git commit -qm x -- b.txt && git reset --hard', 'git add -A && git commit -qm x b.txt && git reset --hard', 'git add -A && git commit -qo --amend -m x && git reset --hard', 'git add -A && git commit --onl --amend -m x && git reset --hard', 'git add -An && git commit -qm x && git reset --hard', 'git stash -qk && git reset --hard']) assert.match(asks(c, o), /uncommitted/, c);
+  for (const c of ['git commit -qm x && git reset --hard', 'git add b.txt && git commit -qm x && git reset --hard', 'git commit -qam x; git reset --hard', 'git stash pop && git reset --hard', 'git stash && git stash pop && git reset --hard', 'git stash push b.txt && git reset --hard', 'git stash -k && git checkout .', 'git commit --dry-run -a && git reset --hard', 'git add -A && git commit -qm x -- b.txt && git reset --hard', 'git add -A && git commit -qm x b.txt && git reset --hard', 'git add -A && git commit -qo --amend -m x && git reset --hard', 'git add -A && git commit --onl --amend -m x && git reset --hard', 'git add -An && git commit -qm x && git reset --hard', 'git stash -qk && git reset --hard', 'git add --all --dry-run && git commit -qm x && git reset --hard', 'git commit -a --short -m x && git reset --hard', 'git commit -a --porcelain -m x && git reset --hard', 'git commit -qam x && ./gen.sh && git reset --hard', 'git commit -qam x && echo new > a.txt && git reset --hard', 'git add -A && ./gen.sh && git commit -qm x && git reset --hard', 'git stash && git apply p.diff && git checkout .']) assert.match(asks(c, o), /uncommitted/, c);
   passes('git add -A && git commit -qm x && git reset --hard origin/main', o);
   passes('git stash push -m "wip" && git reset --hard', o);
+  passes('git commit -qam x >/dev/null && echo saved && git fetch -q && git reset --hard origin/main', o);
   for (const c of ['git add -A && git commit -q --amend --no-edit && git reset --hard', 'git add --all && git commit -m "-o is an option" && git reset --hard', 'git commit -a --no-verify -m x && git reset --hard', 'git stash -qu && git reset --hard && git clean -fd']) passes(c, o);
   git(dir, 'stash');
   assert.match(asks('git commit -qam x && git stash clear', o), /the only git stash/);
@@ -238,7 +242,9 @@ test('a cd that fails leaves the shell where it was', () => {
   // A folder can be there and still be shut; root may enter any, so this needs another user.
   const shut = path.join(base, 'shut');
   fs.mkdirSync(shut, { mode: 0o000 });
-  if (process.getuid()) assert.match(asks(`cd ${shut}; git reset --hard`, o), /uncommitted/);
+  try {
+    if (process.getuid()) assert.match(asks(`cd ${shut}; git reset --hard`, o), /uncommitted/);
+  } finally { fs.chmodSync(shut, 0o700); }
   for (const c of ['cd missing && git reset --hard', 'cd missing || exit 1; git reset --hard', 'mkdir -p new && cd new && git init -q && git reset --hard', `cd ${clean}; git reset --hard`, `(cd ${clean} && git reset --hard)`, `cd missing; cd ${clean}; git reset --hard`]) passes(c, o);
 });
 
@@ -287,6 +293,9 @@ test('find -delete is judged by the files it would delete', () => {
   git(dir, 'commit', '-qm', 'tmp');
   for (const c of ["-name '*' -delete", "-type f -not -path '*/.git/*' -delete", "-name '*.md' -delete", "-name 'n.txt' -delete"]) assert.match(asks(`find ${dir} ${c}`), /uncommitted/, c);
   passes(`find ${dir} -name '*.tmp' -delete`);
+  // git status quotes a name like this one; find doesn't.
+  fs.writeFileSync(path.join(dir, 'é.log'), 'x');
+  assert.match(asks(`find ${dir} -name '*.log' -delete`), /é\.log/);
   // With -exec the list can't be made without running it, so everything under the start counts.
   assert.match(asks(`find ${dir}/notes -name '*.tmp' -delete -exec true {} +`), /uncommitted work.*notes/);
   passes(`find ${dir} -name '*.none' -delete`);
@@ -330,14 +339,20 @@ test('the default branch is found by what the remote says, and HEAD by what is c
   git(base, 'init', '-q', '--bare', '-b', 'release/stable', remote);
   git(dir, 'remote', 'add', 'origin', remote);
   git(dir, 'push', '-q', 'origin', 'main:release/stable', 'main:trunk', 'main:side');
-  // Nothing local names the default branch yet, so the remote is asked.
-  git(dir, 'remote', 'set-head', 'origin', '--delete');
+  // What git noted down locally can be out of date, so the remote is asked.
+  git(dir, 'remote', 'set-head', 'origin', 'trunk');
   assert.match(asks('git push -f origin HEAD:release/stable', { cwd: dir }), /release\/stable on the remote\./);
   for (const c of ['git push -f origin trunk', 'git push -f origin "$B:agent/x"', 'git checkout -q -b agent/new && git push -f -u origin HEAD']) passes(c, { cwd: dir });
   assert.match(asks('git checkout -q -b agent/new; git push -f -u origin HEAD', { cwd: dir }), /main/);
-  git(dir, 'remote', 'set-head', 'origin', 'trunk');
+  git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/trunk');
   for (const c of ['git push -f origin trunk', 'git push origin --delete trunk', 'git push -f origin side:trunk']) assert.match(asks(c, { cwd: dir }), /trunk on the remote\./, c);
   passes('git push -f origin side; git push origin --delete side', { cwd: dir });
+  // A switch to a branch that is there moves HEAD just as making one does.
+  git(dir, 'checkout', '-q', '-b', 'agent/y');
+  for (const c of ['git switch main && git push -f origin HEAD', 'git checkout -q main; git push -f', 'git switch main; git switch agent/y; git push -f origin HEAD', 'git checkout a.txt && git switch main && git push -f origin @']) assert.match(asks(c, { cwd: dir }), /main on the remote\./, c);
+  git(dir, 'checkout', '-q', 'main');
+  passes('git switch agent/y && git push -f origin HEAD', { cwd: dir });
+  assert.match(asks('git checkout gone.txt && git push -f origin HEAD', { cwd: dir }), /main on the remote\./);
 });
 
 test('services, firewall, network and host files ask', () => {
