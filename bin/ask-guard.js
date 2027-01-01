@@ -464,7 +464,7 @@ function switches(rest, dir, chain, seen) {
 // down may be out of date, so the remote itself is asked.
 function defaultBranch(dir, remote) {
   if (!dir) return '';
-  const said = sh('git', ['-C', dir, '-c', 'credential.interactive=false', 'ls-remote', '--symref', '--', remote, 'HEAD'], undefined, 4000);
+  const said = sh('git', ['-C', dir, '-c', 'credential.interactive=false', 'ls-remote', '--symref', '--', remote, 'HEAD'], undefined, 6000);
   return (/^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(said || '') || [])[1] || '';
 }
 
