@@ -279,6 +279,10 @@ test('rewriting or deleting the default branch asks', () => {
   for (const c of ['git push --force origin main', 'git push -f origin HEAD:master', 'git push origin +main', 'git push --force-with-lease', 'git push origin --delete main', 'git push origin :main', 'git push --mirror', 'gh repo delete a/b --yes', 'gh release delete v1']) {
     assert.notStrictEqual(asks(c, { cwd: dir }), '', c);
   }
+  const remote = path.join(base, 'default.git');
+  git(base, 'init', '-q', '--bare', '-b', 'main', remote);
+  git(dir, 'remote', 'add', 'origin', remote);
+  git(dir, 'push', '-q', 'origin', 'main');
   git(dir, 'checkout', '-q', '-b', 'agent/x');
   for (const c of ['git push -f', 'git push --force-with-lease origin agent/x', 'git push origin --delete agent/old', 'git push -u origin agent/x', 'git push origin main', 'gh pr merge 3 --merge', 'git push -f origin HEAD', 'git push -f -o ci.skip origin @']) passes(c, { cwd: dir });
 });
@@ -286,16 +290,18 @@ test('rewriting or deleting the default branch asks', () => {
 test('the default branch is found by what the remote says, and HEAD by what is checked out', () => {
   const dir = repo();
   for (const c of ['git push -f origin HEAD', 'git push -f origin @', 'git push origin +HEAD', 'git push -f origin', 'git push -f --all']) assert.match(asks(c, { cwd: dir }), /history of (?:main|every)/, c);
-  passes('git checkout -q -b agent/new && git push -f -u origin HEAD', { cwd: dir });
-  assert.match(asks('git checkout -q -b agent/new; git push -f -u origin HEAD', { cwd: dir }), /main/);
-  assert.match(asks('git push -f origin trunk', { cwd: dir }), /may be its default/);
+  for (const c of ['git push -f origin trunk', 'git push -f origin HEAD:release/stable']) assert.match(asks(c, { cwd: dir }), /may be its default/, c);
   for (const c of ['git push -f origin ${b#*:}', 'git push -f origin "HEAD:$B"', 'cd $X && git push -f']) assert.match(asks(c, { cwd: dir }), /can't be read/, c);
-  passes('git push -f origin "$B:agent/x"', { cwd: dir });
   passes('git push -f', { cwd: path.join(home, 'gone') });
   const remote = path.join(base, 'trunk.git');
-  git(base, 'init', '-q', '--bare', '-b', 'trunk', remote);
+  git(base, 'init', '-q', '--bare', '-b', 'release/stable', remote);
   git(dir, 'remote', 'add', 'origin', remote);
-  git(dir, 'push', '-q', 'origin', 'main:trunk', 'main:side');
+  git(dir, 'push', '-q', 'origin', 'main:release/stable', 'main:trunk', 'main:side');
+  // Nothing local names the default branch yet, so the remote is asked.
+  git(dir, 'remote', 'set-head', 'origin', '--delete');
+  assert.match(asks('git push -f origin HEAD:release/stable', { cwd: dir }), /release\/stable on the remote\./);
+  for (const c of ['git push -f origin trunk', 'git push -f origin "$B:agent/x"', 'git checkout -q -b agent/new && git push -f -u origin HEAD']) passes(c, { cwd: dir });
+  assert.match(asks('git checkout -q -b agent/new; git push -f -u origin HEAD', { cwd: dir }), /main/);
   git(dir, 'remote', 'set-head', 'origin', 'trunk');
   for (const c of ['git push -f origin trunk', 'git push origin --delete trunk', 'git push -f origin side:trunk']) assert.match(asks(c, { cwd: dir }), /trunk on the remote\./, c);
   passes('git push -f origin side; git push origin --delete side', { cwd: dir });

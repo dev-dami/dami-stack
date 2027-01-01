@@ -29,7 +29,7 @@ const STATE_MAX_AGE = 14 * 86400000;
 const MAX_REASONS = 5;
 
 const sh = (cmd, args, cwd) => {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 2500, windowsHide: true, env: withoutRepoEnv() });
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 2500, windowsHide: true, env: { ...withoutRepoEnv(), GIT_TERMINAL_PROMPT: '0' } });
   return r.status === 0 ? r.stdout : null;
 };
 const lines = (text) => (text || '').split('\n').filter(Boolean);
@@ -394,6 +394,13 @@ function git({ args, cwd, chain, fresh }, ctx) {
   return '';
 }
 
+// The remote's default branch: from the last clone or fetch, else from the remote, else ''.
+function defaultBranch(dir, remote) {
+  if (!dir) return '';
+  const known = (sh('git', ['-C', dir, 'symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`]) || '').trim();
+  return known ? known.slice(remote.length + 1) : (/^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(sh('git', ['-C', dir, '-c', 'credential.interactive=false', 'ls-remote', '--symref', '--', remote, 'HEAD']) || '') || [])[1] || '';
+}
+
 function push(given, dir, chain, seen, fresh) {
   const rest = given.filter((a, k) => !/^(?:-o|--push-option|--receive-pack|--exec|--repo)$/.test(given[k - 1] || ''));
   if (rest.includes('--mirror')) return 'This overwrites every branch on the remote.';
@@ -410,7 +417,7 @@ function push(given, dir, chain, seen, fresh) {
     const to = (sh('git', ['-C', dir, 'rev-parse', '--abbrev-ref', '@{push}']) || '').trim();
     if (to.startsWith(`${remote}/`)) refs[0] = `HEAD:${to.slice(remote.length + 1)}`;
   }
-  const head_ = dir && /^[\w.-]+$/.test(remote) ? (sh('git', ['-C', dir, 'symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`]) || '').trim().slice(remote.length + 1) : '';
+  let head_;
   for (const ref of refs) {
     const gone = drop || ref.startsWith(':');
     if (!force && !gone && !ref.startsWith('+')) continue;
@@ -421,9 +428,9 @@ function push(given, dir, chain, seen, fresh) {
       // A known folder with no branch checked out has nothing a bare push or HEAD could send.
       if (!branch && dir && !fresh) continue;
       if (!branch || unread(branch)) return `This ${does} ${gone ? '' : 'a branch '}on the remote whose name can't be read from the command.`.replace('  ', ' ');
+      if (head_ === undefined) head_ = defaultBranch(dir, remote);
       if (branch === head_ || /^(?:main|master)$/.test(branch)) return `This ${does} ${branch} on the remote.`;
-      // Without the remote's own word for its default branch, only a name like agent/x is surely not it.
-      if (!head_ && !branch.includes('/')) return `This ${does} ${branch} on the remote, which may be its default branch.`;
+      if (!head_) return `This ${does} ${branch} on the remote, which may be its default branch.`;
     }
   }
   return '';
