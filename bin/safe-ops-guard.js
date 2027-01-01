@@ -67,6 +67,7 @@ function words(piece) {
   for (let i = 0; i < piece.length; i += 1) {
     const c = piece[i];
     if (quote === '"' && ((c === '$' && piece[i + 1] === '(') || c === '`')) { const j = sub(i); add(piece.slice(i, j + 1), quote); i = j; continue; }
+    if (quote === '"' && c === '\\' && /["\\$`]/.test(piece[i + 1] || '')) { add(piece[i + 1], true); i += 1; continue; }
     if (quote) { if (c === quote) quote = ''; else add(c, quote); continue; }
     if (c === '"' || c === "'") { quote = c; add('', quote); continue; }
     if (c === '\\') { add(piece[i + 1] || '', true); i += 1; continue; }
@@ -266,7 +267,7 @@ function awkShows(args) {
   while (k < args.length && /^-[Fv]/.test(args[k].text)) k += args[k].text.length === 2 ? 2 : 1;
   const program = args[k];
   return Boolean(program) && !program.text.startsWith('-') && !/system|getline|[|>@]|\\\n/.test(program.text)
-    && !program.parts.some((part) => part.quoted !== "'" && /(?:^|[^\\])[$`]/.test(part.text));
+    && !program.parts.some((part) => part.quoted !== "'" && part.quoted !== true && /(?:^|[^\\])[$`]/.test(part.text));
 }
 
 // True unless printf may store its output with -v. Only its options before the format count (-- ends
@@ -436,4 +437,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { verdict };
+module.exports = { verdict, words, head, cmdWord, hostGlobal };

@@ -163,6 +163,9 @@ for (const hook of hookGroups.flatMap((group) => group.hooks || [])) {
 const hookEvents = fs.existsSync(abs(hooksFile)) ? JSON.parse(fs.readFileSync(abs(hooksFile), 'utf8')).hooks || {} : {};
 const runs = (event, script) => (hookEvents[event] || []).some((group) => (group.hooks || []).some((hook) => (hook.command || '').includes(script)));
 if (!runs('SubagentStart', 'bin/subagent-context.js')) fail(hooksFile, 'SubagentStart lacks bin/subagent-context.js');
+// The ask guard is what reaches the user in bypass mode; without --ran it asks about an approved session again.
+if (!runs('PreToolUse', 'bin/ask-guard.js')) fail(hooksFile, 'PreToolUse lacks bin/ask-guard.js');
+if (!runs('PostToolUse', 'bin/ask-guard.js" --ran')) fail(hooksFile, 'PostToolUse lacks bin/ask-guard.js --ran');
 if (!runs('PostToolUse', 'bin/context-cap.js')) fail(hooksFile, 'PostToolUse lacks bin/context-cap.js');
 
 // Reference forms. The artifact header key "dami: card" has a space after the colon and stays legal.

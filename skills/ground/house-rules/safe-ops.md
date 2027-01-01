@@ -16,6 +16,17 @@ This is the only definition. The worker card, the routing map and the role agent
 - Kill in its own call. Only `echo`, `printf`, `sleep`, `wait`, `true`, `:` or another kill may follow it. `kill -0 <pid>` (is it alive?) and `kill -l` are probes and go anywhere, with no other option; `$(cat <file>)` may give the PID.
 - Tests that spawn processes or create cgroups clean them up in teardown. Run them under `timeout`, in their own process group (`kill -- -$PGID`) or cgroup, and confirm they are gone before you report.
 
+## Calls the user must approve
+
+On Claude Code the hook `bin/ask-guard.js` opens the permission prompt for these, in every permission mode. Elsewhere no hook runs, so treat them as gates (`gates.md`).
+
+- **Not yours:** typing into, ending or restarting a tmux session, process or service this session did not start. A name you guessed is not a target: if the user's words fit two sessions, take the one they named last and say which.
+- **Live:** production deploys, rollbacks, promotions, aliases and DNS; migrations, seeds or SQL writes with a live database address loaded; deleting inside a `live` or `prod` folder. Never source a live env file in a call that also migrates or seeds. A complaint about the live site gets a fix PR, not a rollback.
+- **Not saved anywhere else:** `git reset --hard`, `checkout .`, `restore .` or `clean -f` over uncommitted work; deleting a checkout with unpushed commits, a top-level home folder, or agent settings and transcripts; `git stash clear`.
+- **Shared or host-wide:** rewriting or deleting the default branch, deleting a repo or release, container volumes, the firewall, the network link, system packages and files.
+
+A refusal here is the user's no, or nobody was there to answer. Don't retry, reword or route around it: carry on with the rest and report it under `Needs OK` (worker) or `Needs you` (lead).
+
 ## Checks and denials
 
 - Never get around a root or safety check with `IS_SANDBOX=1`, `--dangerously-skip-permissions` or the like. Use a container (`podman run --rm -v "$PWD":/w -w /w`) or a non-root user.
