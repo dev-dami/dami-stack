@@ -31,6 +31,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/ask-guard.js\" --ran",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -45,6 +55,16 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/safe-ops-guard.js\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|mcp__.*[Vv]ercel.*|mcp__.*__t3_(project_delete|thread_interrupt)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/ask-guard.js\"",
             "timeout": 10
           }
         ]
