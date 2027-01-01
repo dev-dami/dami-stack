@@ -38,9 +38,10 @@ const home = () => process.env.HOME || os.homedir();
 const within = (p, dir) => p === dir || p.startsWith(`${dir}${path.sep}`);
 const isTemp = (p) => ['/tmp', '/var/tmp', os.tmpdir(), process.env.TMPDIR].some((d) => d && within(p, path.resolve(d)));
 
-// The tmux sessions this session started or the user approved, one small file per session. A line
-// "?id key" is only a note of what call id would do; a bare key is settled. Folders have no such
-// exemption: making one says nothing about what was put in it since.
+// The tmux sessions this session started, and what the user approved doing to others, one small
+// file per session. A line "?id key" is only a note of what call id would do; a bare key is
+// settled. Keys hold tmux's own id for the session, since a name can pass to another one. Folders
+// have no such exemption: making one says nothing about what was put in it since.
 function ledger(session) {
   const dir = path.join(home(), '.dami', 'ask');
   const file = path.join(dir, String(session || 'none').replace(/[^\w-]/g, ''));
@@ -61,20 +62,22 @@ function ledger(session) {
   return {
     has: (key) => known.has(key),
     note: (id, key) => { if (id) add(`?${id} ${key}`); },
-    // The call ran. An approved session is settled if it is still there; a new one only if tmux
-    // says it was created since the note, so that an older one renamed to it doesn't count.
+    // The call ran, so what the user approved is settled. A session the call meant to start is
+    // this one's only if tmux gave it a higher id than any there was before.
     settle(id) {
       const notes = id ? [...known].filter((line) => line.startsWith(`?${id} `)).map((line) => line.slice(id.length + 2)) : [];
-      const live = notes.length ? sessions() : null;
-      for (const key of live ? notes : []) {
-        const [, since, name] = /^(?:new:(\d+)|tmux):(.*)$/.exec(key) || [];
-        if (live.has(name) && live.get(name) >= Number(since || 0)) add(`tmux:${name}`);
+      const live = notes.some((key) => key.startsWith('new:')) ? sessions() : null;
+      for (const key of notes) {
+        const [, last, name] = /^new:(-?\d+):(.*)$/.exec(key) || [];
+        if (!name) add(key);
+        else if (live && live.has(name) && live.get(name).id > Number(last)) add(`own:${live.get(name).tag}`);
       }
     },
   };
 }
 
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+// True when a cd into p works: it is a folder, and this user may enter it.
+const isDir = (p) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isDirectory(); } catch { return false; } };
 
 // The simple commands of a call in order, each as { name, args, text, cwd, vars, chain }.
 // Literal assignments, cd and a for over plain words are followed, so `O=/x; cd $O && rm -rf y`
@@ -125,10 +128,12 @@ function commands(raw, cwd, vars = new Map(), depth = 0, call = { chain: 0, made
 
   function one(piece) {
     const bare = substitutions(blankData(piece)).reduce((text, sub) => text.replace(sub, ''), blankData(piece));
-    const opens = (bare.match(/\(/g) || []).length;
-    const closes = (bare.match(/\)/g) || []).length;
-    for (let k = closes; k < opens; k += 1) stack.push({ dir, other });
-    const list = words(piece.replace(/^\s*(?:(?:if|then|elif|else|do|while|until)\s+|[!{(]\s*)+/, '')).filter((w) => !w.input);
+    // What ( ) encloses keeps its folder and variables to itself; the () of a function doesn't count.
+    const parens = bare.replace(/[\w-]+\s*\(\)/g, '');
+    const opens = (parens.match(/\(/g) || []).length;
+    const closes = (parens.match(/\)/g) || []).length;
+    for (let k = 0; k < opens; k += 1) stack.push({ dir, other, held: new Map(vars) });
+    const list = words(piece.replace(/^\s*(?:(?:if|then|elif|else|do|while|until)\s+|[\w-]+\s*\(\)\s*|[!{(]\s*)+/, '')).filter((w) => !w.input);
     const at = head(list);
     // Before a command an assignment holds for that command alone. One that can't be read is kept
     // as $NAME, so that an inherited value doesn't stand in for it.
@@ -172,7 +177,12 @@ function commands(raw, cwd, vars = new Map(), depth = 0, call = { chain: 0, made
     }
     if (name === 'eval') for (const at_ of places) out.push(...commands(args.join(' '), at_, vars, depth + 1, call));
     for (const s of substitutions(blankData(piece))) for (const at_ of places) out.push(...commands(s.startsWith('`') ? s.slice(1, -1) : s.slice(2, -1), at_, new Map(vars), depth + 1, call));
-    for (let k = opens; k < closes && stack.length; k += 1) ({ dir, other } = stack.pop());
+    for (let k = 0; k < closes && stack.length; k += 1) {
+      const outer = stack.pop();
+      ({ dir, other } = outer);
+      vars.clear();
+      for (const [key, held] of outer.held) vars.set(key, held);
+    }
   }
 }
 
@@ -183,11 +193,16 @@ const creates = (name, args) => name === 'mkdir' || (/^(?:git|gh)$/.test(name) &
 
 // ---- Whose session is it?
 
-// The sessions tmux has now, as name => second of creation: none without a server, null when it
-// can't tell.
+// The sessions tmux has now, as name => { id, tag }: none without a server, null when it can't
+// tell. The tag adds the time of creation, since ids start over with the server.
 function sessions() {
-  const r = spawnSync('tmux', ['list-sessions', '-F', '#{session_created} #{session_name}'], { encoding: 'utf8', timeout: 2500, windowsHide: true });
-  if (r.status === 0) return new Map(lines(r.stdout).map((l) => [l.slice(l.indexOf(' ') + 1), Number(l.split(' ')[0])]));
+  const r = spawnSync('tmux', ['list-sessions', '-F', '#{session_id} #{session_created} #{session_name}'], { encoding: 'utf8', timeout: 2500, windowsHide: true });
+  if (r.status === 0) {
+    return new Map(lines(r.stdout).map((l) => {
+      const [id, created, ...name] = l.split(' ');
+      return [name.join(' '), { id: Number(id.slice(1)), tag: `${id}.${created}` }];
+    }));
+  }
   return (r.error && r.error.code === 'ENOENT') || /no server running|error connecting/.test(r.stderr || '') ? new Map() : null;
 }
 
@@ -198,9 +213,8 @@ function tmux({ args }, { book, id }) {
   const option = (flag) => { const k = args.findIndex((a, j) => j > at && new RegExp(`^-\\w*${flag}`).test(a)); return k < 0 ? '' : args[k].replace(new RegExp(`^-\\w*${flag}`), '') || args[k + 1] || ''; };
   if (/^new(?:-session)?$/.test(verb)) {
     const fresh = option('s');
-    // Only a session that isn't there yet can turn out to be this one's.
     const live = fresh && !unread(fresh) ? sessions() : null;
-    if (live && !live.has(fresh)) book.note(id, `new:${Math.floor(Date.now() / 1000)}:${fresh}`);
+    if (live) book.note(id, `new:${Math.max(-1, ...[...live.values()].map((s) => s.id))}:${fresh}`);
     return '';
   }
   if (verb === 'kill-server') return 'This ends every tmux session on this machine.';
@@ -213,9 +227,12 @@ function tmux({ args }, { book, id }) {
   const live = sessions();
   // tmux takes the start of a name for the whole of it.
   const name = !live || live.has(named) ? named : [...live.keys()].find((s) => s.startsWith(named)) || named;
-  if (book.has(`tmux:${name}`)) return '';
   if (live && !/^[%@$]/.test(name) && !live.has(name)) return '';
-  return { key: `tmux:${name}`, why: `This ${does} the tmux session "${name}", which this session did not start.` };
+  const { tag } = (live && live.get(name)) || {};
+  // Leave to type into a session is not leave to end it.
+  const key = tag ? `${does}:${tag}` : '';
+  if (tag && (book.has(`own:${tag}`) || book.has(key))) return '';
+  return { key, why: `This ${does} the tmux session "${name}", which this session did not start.` };
 }
 
 const proc = (pid, file) => { try { return fs.readFileSync(`/proc/${pid}/${file}`, 'utf8'); } catch { return ''; } };

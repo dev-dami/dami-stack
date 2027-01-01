@@ -9,6 +9,19 @@ const test = require('node:test');
 
 const GUARD = path.join(__dirname, '..', 'bin', 'ask-guard.js');
 const SAFE = path.join(__dirname, '..', 'bin', 'safe-ops-guard.js');
+
+// Needs no shell and no fixture, so it runs on every system.
+test('tools that change something live on Vercel, or another thread, ask', () => {
+  const mcp = (name) => {
+    const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ tool_name: name, tool_input: {}, session_id: 's1', cwd: __dirname }), encoding: 'utf8', env: { ...process.env, DAMI_ASK: '' } });
+    assert.strictEqual(r.status, 0, r.stderr);
+    return r.stdout && JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;
+  };
+  for (const t of ['request_rollback', 'request_promote', 'delete_sandbox', 'pause_project', 'replace_domain_dns_records', 'buy_domain']) assert.match(mcp(`mcp__vercel__${t}`), /vercel/i, t);
+  assert.match(mcp('mcp__t3-code__t3_project_delete'), /t3/i);
+  for (const t of ['mcp__vercel__get_deployment', 'mcp__vercel__list_projects', 'mcp__t3-code__t3_thread_read']) assert.strictEqual(mcp(t), '', t);
+});
+
 // The guard leaves temp folders alone, so the fixture home poses as a real one and TMPDIR points elsewhere.
 const made = (dir) => { try { return fs.mkdtempSync(path.join(dir, '.dami-ask-test-')); } catch { return ''; } };
 const isTemp = (dir) => [os.tmpdir(), '/tmp', '/var/tmp'].some((t) => `${dir}/`.startsWith(`${t}/`));
@@ -21,8 +34,8 @@ const home = path.join(base, 'home');
 const bin = path.join(base, 'bin');
 for (const d of [home, bin, path.join(base, 'tmp')]) fs.mkdirSync(d);
 // A tmux that lists the sessions in a file and runs nothing.
-const now = () => Math.floor(Date.now() / 1000);
-const sessions = (...names) => fs.writeFileSync(path.join(base, 'sessions'), names.map((s) => (Array.isArray(s) ? `${s[1]} ${s[0]}\n` : `1 ${s}\n`)).join(''));
+const ids = { theirs: 0, mine: 1 };
+const sessions = (...names) => fs.writeFileSync(path.join(base, 'sessions'), names.map((s) => `$${ids[s]} 1 ${s}\n`).join(''));
 sessions('theirs', 'mine');
 fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\n[ "$1" = list-sessions ] && cat "${base}/sessions"\nexit 0\n`, { mode: 0o755 });
 test.after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -74,9 +87,17 @@ test('incident 2026-12-08: Ctrl-C into a tmux session this one did not start', (
 
 test('a tmux session this one started, a missing one and a private server pass', () => {
   const own = { session: 'own' };
-  runs('tmux new-session -d -s fresh "npm run dev"', () => sessions('theirs', 'mine', ['fresh', now()]), own);
+  ids.fresh = 2;
+  runs('tmux new-session -d -s fresh "npm run dev"', () => sessions('theirs', 'mine', 'fresh'), own);
   passes('tmux send-keys -t fresh:0.1 Enter', own);
   assert.match(asks('tmux send-keys -t fresh Enter', { session: 'other' }), /"fresh"/);
+  // Started again under the same name it is still this one's; started by someone else it is not.
+  ids.fresh = 3;
+  runs('tmux kill-session -t fresh; tmux new-session -d -s fresh', () => sessions('theirs', 'mine', 'fresh'), own);
+  passes('tmux send-keys -t fresh Enter', own);
+  ids.fresh = 4;
+  sessions('theirs', 'mine', 'fresh');
+  assert.match(asks('tmux send-keys -t fresh Enter', own), /"fresh"/);
   sessions('theirs', 'mine');
   passes('tmux kill-session -t not-there');
   passes('tmux -L test kill-server');
@@ -89,9 +110,11 @@ test('a tmux session is not this one\'s when its creation failed, was skipped or
   assert.match(asks('tmux send-keys -t theirs Enter', o), /"theirs"/);
   runs('false && tmux new-session -d -s later; true', () => {}, o);
   passes('tmux new-session -d -s later', o);
+  ids.later = 5;
   sessions('theirs', 'mine', 'later');
   assert.match(asks('tmux send-keys -t later Enter', o), /"later"/);
-  // Skipped, and then an older session took the name.
+  // Skipped, and then an older session took the name, within the same second or not.
+  ids.moved = ids.theirs;
   runs('false && tmux new-session -d -s moved; tmux rename-session -t theirs moved', () => sessions('moved', 'mine'), o);
   assert.match(asks('tmux send-keys -t moved Enter', o), /"moved"/);
   sessions('theirs', 'mine');
@@ -103,6 +126,8 @@ test('approved tmux sessions are all named, and not asked about again', () => {
   assert.match(asks(both, o), /"theirs".*"mine"/);
   assert.match(runs(both, () => {}, o), /"theirs".*"mine"/);
   passes(both, o);
+  // Leave to type into it is not leave to end it.
+  assert.match(asks('tmux kill-session -t theirs', o), /ends the tmux session "theirs"/);
   assert.match(asks('tmux send-keys -t mi Enter'), /"mine"/);
 });
 
@@ -124,6 +149,10 @@ test('the database address is the one the command itself would see', () => {
   passes('unset DATABASE_URL; pnpm db:seed', live);
   passes('DATABASE_URL=$(cat url) pnpm db:seed', live);
   passes('pnpm test', live);
+  // A subshell keeps its variables to itself; a function's () is not one.
+  for (const c of ['(export DATABASE_URL=postgres://h/shop_test); pnpm db:seed', '(export DATABASE_URL=postgres://h/shop_test; ls)\npnpm db:seed']) assert.match(asks(`export DATABASE_URL=postgres://h/shop_live; ${c}`), /live/, c);
+  passes('(export DATABASE_URL=postgres://h/shop_test; pnpm db:seed)', live);
+  assert.match(asks('run() { export DATABASE_URL=postgres://h/shop_live; pnpm db:seed; }; run'), /live/);
 });
 
 test('test databases pass, and a database made earlier is still asked about', () => {
@@ -151,10 +180,6 @@ test('incident 2026-12-05: production deploys, rollbacks and promotions', () => 
     assert.match(asks(c), /production/, c);
   }
   for (const c of ['vercel', 'vercel deploy', 'vercel ls --prod', 'vercel build --prod', 'vercel env pull --environment=production', 'vercel inspect x', 'vercel rollback status']) passes(c);
-  const mcp = (name) => reason(hook({ tool_name: name, tool_input: {}, session_id: 's1', cwd: home }));
-  for (const t of ['request_rollback', 'request_promote', 'delete_sandbox', 'pause_project', 'replace_domain_dns_records', 'buy_domain']) assert.match(mcp(`mcp__vercel__${t}`), /vercel/i, t);
-  assert.match(mcp('mcp__t3-code__t3_project_delete'), /t3/i);
-  for (const t of ['mcp__vercel__get_deployment', 'mcp__vercel__list_projects', 'mcp__t3-code__t3_thread_read']) assert.strictEqual(mcp(t), '', t);
 });
 
 test('discarding uncommitted work asks; the same command on a clean tree passes', () => {
@@ -208,6 +233,11 @@ test('a cd that fails leaves the shell where it was', () => {
   const clean = repo();
   for (const c of ['mkdir /missing/child; cd /missing/child; git reset --hard', 'mkdir -p new; cd new; git reset --hard', `false && cd ${clean}; git reset --hard`, `cd ${clean} && cd missing; cd ${dir}; git reset --hard`]) assert.match(asks(c, o), /uncommitted/, c);
   assert.match(asks(`cd missing; cd ${dir}; git reset --hard`, { cwd: clean }), /uncommitted/);
+  assert.match(asks(`(cd ${clean}); git reset --hard`, o), /uncommitted/);
+  // A folder can be there and still be shut; root may enter any, so this needs another user.
+  const shut = path.join(base, 'shut');
+  fs.mkdirSync(shut, { mode: 0o000 });
+  if (process.getuid()) assert.match(asks(`cd ${shut}; git reset --hard`, o), /uncommitted/);
   for (const c of ['cd missing && git reset --hard', 'cd missing || exit 1; git reset --hard', 'mkdir -p new && cd new && git init -q && git reset --hard', `cd ${clean}; git reset --hard`, `(cd ${clean} && git reset --hard)`, `cd missing; cd ${clean}; git reset --hard`]) passes(c, o);
 });
 
