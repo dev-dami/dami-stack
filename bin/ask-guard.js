@@ -8,12 +8,13 @@
 // tell harm from routine (is the tree dirty, whose process is it) the rule looks, so that
 // ordinary work never prompts. safe-ops-guard.js refuses; this one asks.
 // Anything unexpected stays silent, and DAMI_ASK=0 turns the guard off.
-// As a PostToolUse hook (--ran) it remembers the tmux sessions the user approved.
+// What a call would make or touch is noted under its tool_use_id. As a PostToolUse hook (--ran)
+// the guard keeps the notes that came true: sessions the user approved, things this session made.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { blankData, dropHeredocs, pieces, substitutions } = require('./wait-guard');
+const { blankData, dropHeredocs, split, substitutions } = require('./wait-guard');
 const { words, head, cmdWord, hostGlobal } = require('./safe-ops-guard');
 const { withoutRepoEnv } = require('../mcp/repo-env');
 
@@ -23,8 +24,9 @@ const SCRATCH_DB = /test|tmp|temp|scratch|bench|(?:^|_)ci(?:_|$)/i;
 // Output any build can make again, so losing it is never a loss of work.
 const REBUILT = /^(?:node_modules|dist|build|out|target|coverage|\.next|\.turbo|\.vite|\.cache|\.?zig-cache|zig-out|__pycache__|\.venv|venv|test-results|playwright-report)$/;
 // Worktrees agents make for themselves: resetting one from inside is how a worker starts.
-const AGENT_TREE = /\/\.claude\/worktrees\/|\/\.dami\/hub\/[^/]+\/worktrees\//;
+const AGENT_TREE = /^.*(?:\/\.claude\/worktrees\/|\/\.dami\/hub\/[^/]+\/worktrees\/)[^/]+\//;
 const STATE_MAX_AGE = 14 * 86400000;
+const MAX_REASONS = 5;
 
 const sh = (cmd, args, cwd) => {
   const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 2500, windowsHide: true, env: withoutRepoEnv() });
@@ -36,38 +38,56 @@ const home = () => process.env.HOME || os.homedir();
 const within = (p, dir) => p === dir || p.startsWith(`${dir}${path.sep}`);
 const isTemp = (p) => ['/tmp', '/var/tmp', os.tmpdir(), process.env.TMPDIR].some((d) => d && within(p, path.resolve(d)));
 
-// What this session made or the user approved, one small file per session.
+// What this session made or the user approved, one small file per session. A line "?id key" is
+// only a note of what call id would do; a bare key is settled.
 function ledger(session) {
   const dir = path.join(home(), '.dami', 'ask');
   const file = path.join(dir, String(session || 'none').replace(/[^\w-]/g, ''));
   let known = new Set();
   try { known = new Set(lines(fs.readFileSync(file, 'utf8'))); } catch { /* first use */ }
+  const add = (line) => {
+    if (known.has(line)) return;
+    known.add(line);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      for (const name of fs.readdirSync(dir)) {
+        const old = path.join(dir, name);
+        if (old !== file && Date.now() - fs.statSync(old).mtimeMs > STATE_MAX_AGE) fs.rmSync(old, { force: true });
+      }
+      fs.appendFileSync(file, `${line}\n`);
+    } catch { /* without the file the guard only asks more often */ }
+  };
   return {
     has: (key) => known.has(key),
-    add(key) {
-      if (known.has(key)) return;
-      known.add(key);
-      try {
-        fs.mkdirSync(dir, { recursive: true });
-        for (const name of fs.readdirSync(dir)) {
-          const old = path.join(dir, name);
-          if (old !== file && Date.now() - fs.statSync(old).mtimeMs > STATE_MAX_AGE) fs.rmSync(old, { force: true });
-        }
-        fs.appendFileSync(file, `${key}\n`);
-      } catch { /* without the file the guard only asks more often */ }
+    note: (id, key) => { if (id) add(`?${id} ${key}`); },
+    // The call ran, so a note whose session or folder is there now came true.
+    settle(id) {
+      for (const line of id ? [...known] : []) {
+        if (!line.startsWith(`?${id} `)) continue;
+        const key = line.slice(id.length + 2);
+        const name = key.slice(key.indexOf(':') + 1);
+        if (key.startsWith('tmux:') ? (sessions() || []).includes(name) : fs.existsSync(name)) add(key);
+      }
     },
   };
 }
 
-// The simple commands of a call in order, each as { name, args, text, cwd, sub }. Literal
-// assignments, cd and a for over plain words are followed, so `O=/x; cd $O && rm -rf y` names
-// /x/y. A word that still holds a $ or ` could not be read. cwd is '' once it is unknown.
-function commands(raw, cwd, vars = new Map(), depth = 0) {
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
+// The simple commands of a call in order, each as { name, args, text, cwd, vars, chain }.
+// Literal assignments, cd and a for over plain words are followed, so `O=/x; cd $O && rm -rf y`
+// names /x/y. A word that still holds a $ or ` could not be read. cwd is '' once it is unknown,
+// vars is what the command itself sees, and commands joined by && share a chain number: a later
+// one runs only if the earlier ones worked.
+function commands(raw, cwd, vars = new Map(), depth = 0, call = { chain: 0, made: new Set() }) {
   if (depth > 4) return [];
   const command = dropHeredocs(raw);
   const out = [];
   const stack = [];
   let dir = cwd;
+  let back = dir;
+  let failed = 0; // The chain of a cd into a folder that isn't there: after it, the shell is still in back.
+  let chain = call.chain += 1;
   const value = (w) => w.parts.map((part, k) => {
     if (part.quoted === "'" || part.quoted === true) return part.text;
     const text = !part.quoted && k === 0 ? part.text.replace(/^~(?=\/|$)/, home()) : part.text;
@@ -80,16 +100,20 @@ function commands(raw, cwd, vars = new Map(), depth = 0) {
     });
   }).join('');
   const loops = new Map();
-  for (const each of pieces(command)) {
+  let joined = true;
+  for (const { text: each, sep } of split(command)) {
+    if (!joined) chain = call.chain += 1;
+    joined = sep === '&&';
+    if (failed && failed !== chain) { dir = back; failed = 0; }
     const loop = /^\s*(?:do\s+)?for\s+(\w+)\s+in\s+([^$`*?[]+)$/.exec(each);
-    if (loop) { loops.set(loop[1], words(loop[2]).map((w) => w.text).slice(0, 20)); vars.delete(loop[1]); continue; }
-    if (/^\s*for\s+(\w+)/.test(each)) { vars.delete(/for\s+(\w+)/.exec(each)[1]); loops.delete(/for\s+(\w+)/.exec(each)[1]); }
+    if (loop) { loops.set(loop[1], words(loop[2]).map((w) => w.text).slice(0, 20)); vars.set(loop[1], `$${loop[1]}`); continue; }
+    if (/^\s*for\s+(\w+)/.test(each)) { const name = /for\s+(\w+)/.exec(each)[1]; vars.set(name, `$${name}`); loops.delete(name); }
     const used = [...loops.keys()].find((k) => !/^\s*(?:do\s+)?cd\s/.test(each) && new RegExp(`\\$\\{?${k}\\b`).test(each));
     for (const item of used ? loops.get(used) : ['']) {
       if (used) vars.set(used, item);
       one(each);
     }
-    if (used) vars.delete(used);
+    if (used) vars.set(used, `$${used}`);
   }
   return out;
 
@@ -100,56 +124,82 @@ function commands(raw, cwd, vars = new Map(), depth = 0) {
     for (let k = closes; k < opens; k += 1) stack.push(dir);
     const list = words(piece.replace(/^\s*(?:(?:if|then|elif|else|do|while|until)\s+|[!{(]\s*)+/, '')).filter((w) => !w.input);
     const at = head(list);
+    // Before a command an assignment holds for that command alone. One that can't be read is kept
+    // as $NAME, so that an inherited value doesn't stand in for it.
+    const scope = new Map(vars);
     for (const w of list.slice(0, at)) {
       const m = /^(\w+)=/.exec(w.text);
       if (!m) continue;
       const text = value(w).slice(m[0].length);
-      if (/[$`]/.test(text)) vars.delete(m[1]); else vars.set(m[1], text);
+      (list[at] ? scope : vars).set(m[1], /[$`]/.test(text) ? `$${m[1]}` : text);
     }
     const name = list[at] ? cmdWord(list[at]) : '';
     const words_ = list.slice(at + 1).filter((w) => !w.redirect);
     const args = words_.map(value);
     // An unquoted ) at the end closes a subshell; one that ends a $(...) is part of the word.
     if (closes && args.length && !words_[args.length - 1].quoted) args[args.length - 1] = args[args.length - 1].replace(new RegExp(`\\){1,${closes}}$`), '');
-    if (name === 'export') for (const a of args) { const m = /^(\w+)=([^$`]*)$/.exec(a); if (m) vars.set(m[1], m[2]); }
-    if (name) out.push({ name, args, cwd: dir, env: list.slice(0, at).map(value).join(' '), text: [name, ...args].join(' ') });
-    if (name === 'cd') dir = args[0] && !/[$`]/.test(args[0]) && (dir || path.isAbsolute(args[0])) ? path.resolve(dir || '/', args[0]) : '';
+    if (name === 'export') for (const a of args) { const m = /^(\w+)=([\s\S]*)$/.exec(a); if (m) vars.set(m[1], unread(m[2]) ? `$${m[1]}` : m[2]); }
+    if (name === 'unset') for (const a of operands(args)) vars.set(a, '');
+    if (name) out.push({ name, args, cwd: dir, chain, vars: scope, fresh: call.made.has(dir), env: list.slice(0, at).map(value).join(' '), text: [name, ...args].join(' ') });
+    if (dir && creates(name, args)) for (const a of operands(args)) for (const p of [a, path.basename(a, '.git')]) call.made.add(path.resolve(dir, p));
+    if (name === 'cd') {
+      const to = operands(args)[0] || (args.includes('-') ? '$OLDPWD' : home());
+      const next = !unread(to) && (dir || path.isAbsolute(to)) ? path.resolve(dir || '/', to) : '';
+      if (next && !isDir(next) && !call.made.has(next)) { back = failed ? back : dir; failed = chain; }
+      dir = next;
+    }
     if (/^(?:ba|z|da|k)?sh$/.test(name)) {
       const c = args.findIndex((a) => /^-\w*c\w*$/.test(a));
-      if (c >= 0 && args[c + 1]) out.push(...commands(args[c + 1], dir, new Map(vars), depth + 1));
+      if (c >= 0 && args[c + 1]) out.push(...commands(args[c + 1], dir, new Map(scope), depth + 1, call));
     }
     if (name === 'ssh') {
       // The far side's disk can't be read from here, so only rules that go by the words apply.
       const at = args.findIndex((a, k) => !a.startsWith('-') && !/^-[bcDEeFIiJLlmOopQRSWw]$/.test(args[k - 1] || ''));
-      if (at >= 0 && args[at + 1]) out.push(...commands(args.slice(at + 1).join(' '), '', new Map(), depth + 1).map((c) => ({ ...c, remote: true })));
+      if (at >= 0 && args[at + 1]) out.push(...commands(args.slice(at + 1).join(' '), '', new Map(), depth + 1, call).map((c) => ({ ...c, remote: true })));
     }
-    if (name === 'eval') out.push(...commands(args.join(' '), dir, vars, depth + 1));
-    for (const s of substitutions(blankData(piece))) out.push(...commands(s.startsWith('`') ? s.slice(1, -1) : s.slice(2, -1), dir, new Map(vars), depth + 1));
-    for (let k = opens; k < closes && stack.length; k += 1) dir = stack.pop();
+    if (name === 'eval') out.push(...commands(args.join(' '), dir, vars, depth + 1, call));
+    for (const s of substitutions(blankData(piece))) out.push(...commands(s.startsWith('`') ? s.slice(1, -1) : s.slice(2, -1), dir, new Map(vars), depth + 1, call));
+    for (let k = opens; k < closes && stack.length; k += 1) { dir = stack.pop(); failed = 0; }
   }
 }
 
 const operands = (args) => args.filter((a) => !a.startsWith('-'));
 const unread = (text) => /[$`]/.test(text);
+// True when the command makes the folders it names.
+const creates = (name, args) => name === 'mkdir' || (/^(?:git|gh)$/.test(name) && /\b(?:clone|worktree add|init)\b/.test(args.join(' ')));
 
 // ---- Whose session is it?
 
-function tmux({ args }, { book }) {
+// The sessions tmux has now: none without a server, null when it can't tell.
+function sessions() {
+  const r = spawnSync('tmux', ['list-sessions', '-F', '#{session_name}'], { encoding: 'utf8', timeout: 2500, windowsHide: true });
+  if (r.status === 0) return lines(r.stdout);
+  return (r.error && r.error.code === 'ENOENT') || /no server running|error connecting/.test(r.stderr || '') ? [] : null;
+}
+
+function tmux({ args }, { book, id }) {
   if (args.some((a) => /^-[LS]/.test(a))) return ''; // A private server.
   const at = args.findIndex((a) => !a.startsWith('-'));
   const verb = args[at] || '';
   const option = (flag) => { const k = args.findIndex((a, j) => j > at && new RegExp(`^-\\w*${flag}`).test(a)); return k < 0 ? '' : args[k].replace(new RegExp(`^-\\w*${flag}`), '') || args[k + 1] || ''; };
-  if (/^new(?:-session)?$/.test(verb)) { if (option('s')) book.add(`tmux:${option('s')}`); return ''; }
+  if (/^new(?:-session)?$/.test(verb)) {
+    const fresh = option('s');
+    // Only a session that isn't there yet can turn out to be this one's.
+    if (fresh && !unread(fresh) && !(sessions() || [fresh]).includes(fresh)) book.note(id, `tmux:${fresh}`);
+    return '';
+  }
   if (verb === 'kill-server') return 'This ends every tmux session on this machine.';
   if (!/^(?:send(?:-keys)?|kill-(?:session|window|pane)|killw|killp|respawn-\w+|respawn[pw]|paste-buffer|pasteb)$/.test(verb)) return '';
   const target = option('t');
   if (verb === 'kill-session' && args.some((a) => /^-\w*a/.test(a))) return 'This ends every tmux session but one.';
   const does = /^kill/.test(verb) ? 'ends' : /^respawn/.test(verb) ? 'restarts' : 'types into';
   if (!target || unread(target)) return `This ${does} a tmux session whose name can't be read from the command.`;
-  const name = /^[%@$]/.test(target) ? (sh('tmux', ['display-message', '-p', '-t', target, '#{session_name}']) || target).trim() : target.replace(/^=/, '').replace(/[:.].*$/, '');
+  const named = /^[%@$]/.test(target) ? (sh('tmux', ['display-message', '-p', '-t', target, '#{session_name}']) || target).trim() : target.replace(/^=/, '').replace(/[:.].*$/, '');
+  const live = sessions();
+  // tmux takes the start of a name for the whole of it.
+  const name = !live || live.includes(named) ? named : live.find((s) => s.startsWith(named)) || named;
   if (book.has(`tmux:${name}`)) return '';
-  const live = sh('tmux', ['list-sessions', '-F', '#{session_name}']);
-  if (live !== null && !/^[%@$]/.test(name) && !lines(live).some((s) => s.startsWith(name))) return '';
+  if (live && !/^[%@$]/.test(name) && !live.includes(name)) return '';
   return { key: `tmux:${name}`, why: `This ${does} the tmux session "${name}", which this session did not start.` };
 }
 
@@ -225,33 +275,37 @@ const MIGRATES = /(?:^|\s)(?:db:(?:migrate|push|reset|seed|drop)\S*|(?:drizzle-k
 const SQL = /^(?:psql|mysql|mariadb|sqlite3|dropdb|createdb)$/;
 const SQL_WRITES = /\b(?:drop\s+(?:table|database|schema)|truncate\b|delete\s+from|alter\s+(?:table|database)|update\s+\S+\s+set|insert\s+into)\b/i;
 
-function database(cmd, { book, seen, raw }) {
+function database(cmd, { seen, raw }) {
   const list = [cmd.name, ...cmd.args];
   const client = list.findIndex((w, k) => SQL.test(path.basename(w)) && (k === 0 || /^(?:docker|podman|kubectl)$/.test(cmd.name)));
   const text = list.join(' ');
   if (client >= 0) {
-    for (const m of text.matchAll(/(?:create\s+database|createdb)\s+(?:-\S+\s+)*"?([\w-]+)/gi)) book.add(`db:${m[1]}`);
+    // Who made a database, and on which server, can't be told from here, so every drop asks.
     for (const m of text.matchAll(/(?:drop\s+database\s+(?:if\s+exists\s+)?|dropdb\s+(?:-\S+\s+)*)["']?(?!if\s)([\w$`({-]+)/gi)) {
       if (unread(m[1]) && !SCRATCH_DB.test(m[1])) return 'This drops a database whose name can\'t be read from the command.';
-      if (!SCRATCH_DB.test(m[1]) && !book.has(`db:${m[1]}`)) return `This drops the database "${m[1]}", which this session did not create.`;
+      if (!SCRATCH_DB.test(m[1])) return `This drops the database "${m[1]}".`;
     }
   }
   // SQL can also come through a pipe or a heredoc, so a client is judged by the whole call.
-  if (!MIGRATES.test(text) && !(client >= 0 && SQL_WRITES.test(raw))) return '';
-  const url = [cmd.env, seen.vars.get('DATABASE_URL') || '', client >= 0 ? text.replace(/(["']?)\b(?:drop|truncate|delete|alter|update|insert)\b[\s\S]*$/i, '') : ''].find((s) => LIVE.test(s));
+  const migrates = MIGRATES.test(text);
+  if (!migrates && !(client >= 0 && SQL_WRITES.test(raw))) return '';
+  // A migration reads DATABASE_URL by itself, from the call or from what the shell inherited.
+  const inherited = cmd.vars.has('DATABASE_URL') ? cmd.vars.get('DATABASE_URL') : (!cmd.remote && process.env.DATABASE_URL) || '';
+  const url = [cmd.env, migrates ? inherited : '', client >= 0 ? text.replace(/(["']?)\b(?:drop|truncate|delete|alter|update|insert)\b[\s\S]*$/i, '') : ''].find((s) => LIVE.test(s));
   const from = seen.liveEnv || (url ? 'a live or production database address' : '');
   return from ? `This writes to a live database: the command changes data with ${from} loaded.` : '';
 }
 
 // ---- Would work be lost?
 
-const changes = (dir, untracked) => lines(sh('git', ['-C', dir, 'status', '--porcelain', `--untracked-files=${untracked ? 'normal' : 'no'}`])).map((l) => l.slice(3)).filter((f) => !f.split('/').some((part) => REBUILT.test(part)));
+const rebuilt = (file) => file.split('/').some((part) => REBUILT.test(part));
+// Build output is left out only while git doesn't track it: a tracked build/ is source.
+const changes = (dir, untracked) => lines(sh('git', ['-C', dir, 'status', '--porcelain', `--untracked-files=${untracked ? 'normal' : 'no'}`])).filter((l) => !l.startsWith('??') || !rebuilt(l)).map((l) => l.slice(3));
 const unpushed = (dir, ...refs) => Number((sh('git', ['-C', dir, 'rev-list', '--count', ...refs]) || '0').trim());
 
 // Why deleting this checkout loses work, or ''.
 function unsaved(dir) {
-  // New files in a worker's own tree are left out: checkpoint.js has saved them.
-  const dirty = changes(dir, !AGENT_TREE.test(`${dir}/`));
+  const dirty = changes(dir, true);
   if (dirty.length) return `has uncommitted work (${some(dirty)})`;
   let linked = false;
   try { linked = fs.statSync(path.join(dir, '.git')).isFile(); } catch { return ''; }
@@ -260,7 +314,26 @@ function unsaved(dir) {
   return count ? `has ${count === 1 ? '1 commit that is' : `${count} commits that are`} on ${linked ? 'no branch' : 'no remote'}` : '';
 }
 
-function git({ args, cwd }, { seen }) {
+const branchOf = (dir) => (dir && sh('git', ['-C', dir, 'branch', '--show-current']) || '').trim();
+const treeOf = (p) => (AGENT_TREE.exec(`${p || ''}/`) || [''])[0];
+
+// What a command of this chain has put away for dir: 'tracked' files, or 'all' with new ones.
+// Only what surely holds everything counts, and only while && carries it: a commit can fail.
+function saves(verb, rest, here, seen) {
+  const names = operands(rest.filter((a, k) => !/^-\w*m$|^--message$/.test(rest[k - 1] || '')));
+  if (verb === 'add') {
+    if (!rest.includes('-n') && rest.some((a) => a === '-A' || a === '--all') && !names.length) seen.staged = here;
+  } else if (verb === 'commit') {
+    if (rest.includes('--dry-run')) return;
+    if (seen.staged === here) seen.saved.set(here, 'all');
+    else if (rest.some((a) => /^-[qsnve]*a|^--all$/.test(a))) seen.saved.set(here, 'tracked');
+  } else if (/^(?:push|save|)$/.test(names[0] || '') && (names[0] === 'save' || names.length < 2) && !rest.some((a) => /^(?:-[pSk]|--patch|--staged|--keep-index|--pathspec-\S+)$/.test(a))) {
+    seen.saved.set(here, rest.some((a) => /^(?:-\w*[ua]|--include-untracked|--all)$/.test(a)) ? 'all' : 'tracked');
+  } else if (/^(?:pop|apply|branch)$/.test(names[0])) seen.saved.delete(here);
+}
+
+function git({ args, cwd, chain, fresh }, ctx) {
+  const { seen } = ctx;
   let dir = cwd;
   let k = 0;
   for (; k < args.length && args[k].startsWith('-'); k += 1) {
@@ -269,76 +342,126 @@ function git({ args, cwd }, { seen }) {
   const verb = args[k] || '';
   const rest = args.slice(k + 1);
   const names = operands(rest);
-  if (verb === 'commit' || (verb === 'stash' && !/^(?:drop|clear|list|show)$/.test(names[0] || ''))) { seen.saved.add(dir); return ''; }
-  if (verb === 'push') return push(rest, dir);
-  if (!dir || seen.saved.has(dir)) return '';
+  const here = `${chain} ${dir}`;
+  if (/^(?:add|commit|stash)$/.test(verb)) saves(verb, rest, here, seen);
+  if (/^(?:add|commit)$/.test(verb)) return '';
+  if (verb === 'push') return push(rest, dir, chain, seen, fresh);
+  if (!dir) return '';
+  if (/^(?:checkout|switch)$/.test(verb)) { const to = rest[rest.findIndex((a) => /^-[bBcC]$/.test(a)) + 1]; if (to && !to.startsWith('-') && rest.some((a) => /^-[bBcC]$/.test(a))) seen.branch.set(dir, { to, chain }); }
   if (verb === 'stash' && names[0] === 'clear') {
     const stashes = lines(sh('git', ['-C', dir, 'stash', 'list']));
-    return stashes.length ? `This deletes all ${stashes.length} git stashes in ${dir}, shared by every worktree.` : '';
+    return stashes.length ? `This deletes ${stashes.length === 1 ? 'the only git stash' : `all ${stashes.length} git stashes`} in ${dir}, shared by every worktree.` : '';
   }
   if (verb === 'worktree' && names[0] === 'remove' && rest.some((a) => /^(?:-f+|--force)$/.test(a)) && names[1] && !unread(names[1])) {
     const tree = path.resolve(dir, names[1]);
-    const why = isTemp(tree) ? '' : unsaved(tree);
+    const why = isTemp(tree) || (seen.saved.get(`${chain} ${tree}`) === 'all' && branchOf(tree)) ? '' : unsaved(tree);
     return why ? `This deletes the worktree ${tree}, which ${why}.` : '';
   }
-  if (isTemp(dir) || AGENT_TREE.test(`${dir}/`)) return '';
+  // A worker starting over in the tree that was made for it. Another worker's tree is not its own.
+  const own = treeOf(dir);
+  if (isTemp(dir) || (own && (own === treeOf(process.env.CLAUDE_PROJECT_DIR) || (ctx.agent && own === treeOf(ctx.cwd))))) return '';
+  const saved = seen.saved.get(here);
   const whole = names.some((a) => a === '.' || a === ':/' || a === '*');
   const wipes = (verb === 'reset' && rest.includes('--hard'))
     || (verb === 'checkout' && (whole || rest.some((a) => /^(?:-f|--force)$/.test(a))))
     || (verb === 'switch' && rest.some((a) => /^(?:-f|--force|--discard-changes)$/.test(a)))
     || (verb === 'restore' && whole && (!rest.some((a) => /^(?:-S|--staged)$/.test(a)) || rest.some((a) => /^(?:-W|--worktree)$/.test(a))));
   if (wipes) {
+    if (saved) return '';
     const dirty = changes(dir, false);
     return dirty.length ? `This throws away uncommitted changes in ${dir}: ${some(dirty)}.` : '';
   }
-  if (verb === 'clean' && rest.some((a) => /^-\w*f|^--force$/.test(a)) && !rest.some((a) => /^-\w*n|^--dry-run$/.test(a))) {
+  if (verb === 'clean' && saved !== 'all' && rest.some((a) => /^-\w*f|^--force$/.test(a)) && !rest.some((a) => /^-\w*n|^--dry-run$/.test(a))) {
     const gone = lines(sh('git', ['-C', dir, 'clean', '-n', ...rest.filter((a) => !/^(?:-f+|--force|-q|--quiet)$/.test(a)).map((a) => (/^-[a-zA-Z]+$/.test(a) ? a.replace(/[fq]/g, '') : a)).filter((a) => a !== '-')]))
-      .map((l) => l.replace(/^Would remove /, '')).filter((f) => !f.split('/').some((part) => REBUILT.test(part)));
+      .map((l) => l.replace(/^Would remove /, '')).filter((f) => !rebuilt(f));
     return gone.length ? `This deletes files git has never saved in ${dir}: ${some(gone)}.` : '';
   }
   return '';
 }
 
-function push(rest, dir) {
-  const isMain = (ref) => /^(?:refs\/heads\/)?(?:main|master)$/.test(ref);
+function push(given, dir, chain, seen, fresh) {
+  const rest = given.filter((a, k) => !/^(?:-o|--push-option|--receive-pack|--exec|--repo)$/.test(given[k - 1] || ''));
   if (rest.includes('--mirror')) return 'This overwrites every branch on the remote.';
   const force = rest.some((a) => /^--force(?:$|-with-lease|-if-includes)|^-\w*f\w*$/.test(a));
   const drop = rest.some((a) => a === '--delete' || a === '-d');
-  const refs = operands(rest).slice(1);
-  for (const ref of refs) {
-    const to = ref.replace(/^\+/, '').split(':').pop();
-    if (isMain(to) && (drop || ref.startsWith(':'))) return `This deletes the branch ${to} on the remote.`;
-    if (isMain(to) && (force || ref.startsWith('+'))) return `This rewrites the history of ${to} on the remote.`;
+  const [remote = 'origin', ...named] = operands(rest);
+  if (!force && !drop && !named.some((r) => /^[+:]/.test(r))) return '';
+  if (force && rest.some((a) => a === '--all' || a === '--branches')) return 'This rewrites the history of every branch on the remote.';
+  // A branch made earlier in the call; if && doesn't prove it was, the one there now counts too.
+  const made = seen.branch.get(dir);
+  const now = [...(made ? [made.to] : []), ...(made && made.chain === chain ? [] : [branchOf(dir)])];
+  const refs = named.length ? named : ['HEAD'];
+  if (!named.length && dir && !made) {
+    const to = (sh('git', ['-C', dir, 'rev-parse', '--abbrev-ref', '@{push}']) || '').trim();
+    if (to.startsWith(`${remote}/`)) refs[0] = `HEAD:${to.slice(remote.length + 1)}`;
   }
-  if (force && !refs.length && dir && isMain((sh('git', ['-C', dir, 'branch', '--show-current']) || '').trim())) return 'This rewrites the history of the default branch on the remote.';
+  const head_ = dir && /^[\w.-]+$/.test(remote) ? (sh('git', ['-C', dir, 'symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`]) || '').trim().slice(remote.length + 1) : '';
+  for (const ref of refs) {
+    const gone = drop || ref.startsWith(':');
+    if (!force && !gone && !ref.startsWith('+')) continue;
+    // The colon in ${x#*:} is not the one between source and destination.
+    const to = (unread(ref) ? (/:([\w./-]+)$/.exec(ref) || ['', ref])[1] : ref.replace(/^\+/, '').split(':').pop()).replace(/^refs\/heads\//, '');
+    for (const branch of /^(?:HEAD|@)$/.test(to) ? now : [to]) {
+      const does = gone ? 'deletes the branch' : 'rewrites the history of';
+      // A known folder with no branch checked out has nothing a bare push or HEAD could send.
+      if (!branch && dir && !fresh) continue;
+      if (!branch || unread(branch)) return `This ${does} ${gone ? '' : 'a branch '}on the remote whose name can't be read from the command.`.replace('  ', ' ');
+      if (branch === head_ || /^(?:main|master)$/.test(branch)) return `This ${does} ${branch} on the remote.`;
+      // Without the remote's own word for its default branch, only a name like agent/x is surely not it.
+      if (!head_ && !branch.includes('/')) return `This ${does} ${branch} on the remote, which may be its default branch.`;
+    }
+  }
   return '';
 }
 
-function remove({ args, cwd }, { book }) {
+// Why deleting p, or with a glob part of what is in p, loses something; or ''. whole means all
+// that is in p goes, not only what a name or a test picks.
+function gone(p, whole, { book }, picked = p) {
+  if (isTemp(p) || !fs.existsSync(p)) return '';
+  const parts = p.split(path.sep);
+  if (parts.some((part) => /^(?:live|prod|production)$/i.test(part))) return `This deletes ${picked}, which looks like part of a live site's folder.`;
+  if (REBUILT.test(parts[parts.length - 1]) || book.has(`dir:${p}`)) return '';
+  const inHome = (q) => { const rel = path.relative(home(), q); return rel && !rel.startsWith('..') ? rel.split(path.sep) : []; };
+  const at = inHome(picked);
+  const state = /^\.(?:ssh|gnupg)$/.test(at[0] || '') || (/^\.(?:claude|codex|dami|t3|config|vibe)$/.test(at[0] || '') && at.length < 4 && (at.length === 1 || /^(?:projects|sessions|skills|agents|hooks|plugins|userdata|[.*?]+)$/.test(at[1])));
+  if (state) return `This deletes ${picked}: settings, keys or transcripts that exist nowhere else.`;
+  if (!whole) return '';
+  const top = inHome(p);
+  const repos = [p, ...(top.length < 3 ? children(p) : [])].filter((d) => fs.existsSync(path.join(d, '.git')));
+  for (const d of repos) { const why = unsaved(d); if (why) return `This deletes ${d}, which ${why}.`; }
+  return top.length === 1 && !top[0].startsWith('.') && !repos.length ? `This deletes ${p}, a top-level folder in your home that this session did not make.` : '';
+}
+
+function remove({ args, cwd }, ctx) {
   if (!args.some((a) => /^-\w*[rR]/.test(a) || a === '--recursive')) return '';
   for (const a of operands(args)) {
     if (unread(a) || (!cwd && !path.isAbsolute(a))) continue;
-    // A glob is judged by the folder it empties.
-    const p = path.resolve(cwd || '/', a.replace(/\/?[^/]*[*?[].*$/, '') || '.');
-    if (isTemp(p) || !fs.existsSync(p)) continue;
-    const parts = p.split(path.sep);
-    if (parts.some((part) => /^(?:live|prod|production)$/i.test(part))) return `This deletes ${p}, which looks like a live site's folder.`;
-    if (/[*?[]/.test(a) || REBUILT.test(parts[parts.length - 1]) || book.has(`dir:${p}`)) continue;
-    const rel = path.relative(home(), p);
-    const top = rel && !rel.startsWith('..') ? rel.split(path.sep) : [];
-    if (/^\.(?:claude|codex|dami|t3|ssh|gnupg|config|vibe)$/.test(top[0] || '') && (top.length === 1 || /^(?:projects|sessions|skills|agents|hooks|plugins|userdata)$/.test(top[1])) && top.length < 4) return `This deletes ${p}: settings, keys or transcripts that exist nowhere else.`;
-    const repos = [p, ...(top.length < 3 ? children(p) : [])].filter((d) => fs.existsSync(path.join(d, '.git')));
-    for (const d of repos) { const why = unsaved(d); if (why) return `This deletes ${d}, which ${why}.`; }
-    if (top.length === 1 && !top[0].startsWith('.') && !repos.length) return `This deletes ${p}, a top-level folder in your home that this session did not make.`;
+    // A glob is judged by the folder it empties; x/* and x/.* empty all of it.
+    const glob = /(?:^|\/)[^/]*[*?[{].*$/.exec(a);
+    const p = path.resolve(cwd || '/', (glob ? a.slice(0, glob.index) : a) || (a.startsWith('/') ? '/' : '.'));
+    const why = gone(p, !glob || /^\/?[.*?[\]!{},]+\/?$/.test(glob[0]), ctx, path.resolve(cwd || '/', a));
+    if (why) return why;
   }
   return '';
 }
 
-// A find that deletes with no test to narrow it is an rm -r of where it starts.
+// A find that deletes is judged by what it would delete, which the same find can list.
 function find({ args, cwd }, ctx) {
-  const at = args.findIndex((a) => a.startsWith('-'));
-  if (!args.includes('-delete') || args.some((a) => /^-(?:i?name|i?path|i?regex|[acm](?:min|time)|newer\w*|size|empty|user)$/.test(a))) return '';
-  return remove({ args: ['-r', ...(at > 0 ? args.slice(0, at) : ['.'])], cwd }, ctx);
+  if (!args.includes('-delete')) return '';
+  const at = args.findIndex((a) => /^[-(!]/.test(a));
+  const roots = (at > 0 ? args.slice(0, at) : ['.']).filter((a) => !unread(a) && (cwd || path.isAbsolute(a))).map((a) => path.resolve(cwd || '/', a));
+  const runs = args.some((a) => /^-(?:exec|ok|fprint|fls)/.test(a));
+  const listed = runs || !roots.length ? null : sh('find', [...roots, ...args.slice(Math.max(at, 0)).map((a) => (a === '-delete' ? '-print' : a))], cwd || '/');
+  const files = listed === null ? null : lines(listed);
+  for (const root of roots) {
+    const whole = !files || files.some((f) => f === root || /\/\.git(?:\/|$)/.test(f));
+    const why = files && !files.length ? '' : gone(root, whole, ctx);
+    if (why) return why;
+    const top = files && files.length && !isTemp(root) && isDir(root) ? (sh('git', ['-C', root, 'rev-parse', '--show-toplevel']) || '').trim() : '';
+    const lost = top ? changes(top, true).filter((c) => { const q = path.join(top, c); return files.some((f) => f === q || (c.endsWith('/') && f.startsWith(q))); }) : [];
+    if (lost.length) return `This deletes uncommitted work in ${top}: ${some(lost)}.`;
+  }
+  return '';
 }
 
 const children = (p) => { try { return fs.readdirSync(p, { withFileTypes: true }).filter((e) => e.isDirectory()).slice(0, 30).map((e) => path.join(p, e.name)); } catch { return []; } };
@@ -363,15 +486,14 @@ const HOST = [
 // A restart comes back by itself, so it asks only for what you may be connected through.
 const LINKS = /ssh|network|tailscale|wireguard|wg-quick|ufw|firewall|nftables/i;
 
-function service({ name, args }, { book }) {
+function service({ name, args }) {
   const list = operands(args);
   const [verb = '', ...units] = name === 'service' ? [list[1], list[0]] : list;
   const plain = units.filter(Boolean).map((u) => u.replace(/\.service$/, ''));
-  if (/^(?:start|enable|reenable)$/.test(verb)) { for (const u of plain) book.add(`unit:${u}`); return ''; }
   if (/^(?:reboot|poweroff|halt|isolate|rescue|emergency)$/.test(verb)) return 'This takes the whole machine down.';
   const stops = /^(?:stop|disable|mask|kill)$/.test(verb);
-  const other = plain.find((u) => (stops && !book.has(`unit:${u}`)) || (/restart$/.test(verb) && LINKS.test(u)));
-  return other ? `This ${stops ? 'stops or disables' : 'restarts'} the service "${other}"${stops ? ', which this session did not start' : ', which you may be connected through'}.` : '';
+  const other = plain.find((u) => stops || (/restart$/.test(verb) && LINKS.test(u)));
+  return other ? `This ${stops ? 'stops or disables' : 'restarts'} the service "${other}"${stops ? '' : ', which you may be connected through'}.` : '';
 }
 
 function host({ name, args, cwd }) {
@@ -394,24 +516,28 @@ function mcp(name) {
 
 const RULES = { tmux, kill, fuser: kill, xargs: kill, rm: remove, find, git, systemctl: service, service };
 
-// The first reason to ask, as { why, key }, or null.
+// Every reason to ask, as { why }, or null. What the prompt names is noted for --ran.
 function verdict(input) {
   if (process.env.DAMI_ASK === '0' || !input) return null;
-  const wrap = (r) => (r ? { key: '', ...(typeof r === 'string' ? { why: r } : r) } : null);
-  if (input.tool_name !== 'Bash') return wrap(mcp(String(input.tool_name || '')));
+  if (input.tool_name !== 'Bash') { const why = mcp(String(input.tool_name || '')); return why ? { why } : null; }
   const raw = String((input.tool_input || {}).command || '');
   const cwd = input.cwd || process.cwd();
-  const vars = new Map();
-  const ctx = { raw, session: input.session_id, book: ledger(input.session_id), seen: { vars, liveEnv: '', saved: new Set() } };
-  for (const cmd of commands(raw, cwd, vars)) {
+  const id = String(input.tool_use_id || '').replace(/[^\w-]/g, '');
+  const ctx = { raw, id, cwd, session: input.session_id, agent: input.agent_id, book: ledger(input.session_id), seen: { liveEnv: '', staged: '', saved: new Map(), branch: new Map() } };
+  const found = new Map();
+  const began = Date.now();
+  for (const cmd of commands(raw, cwd)) {
+    // The hook has 10 s: with a reason in hand, don't risk them looking for more.
+    if (found.size >= MAX_REASONS || (found.size && Date.now() - began > 4000)) break;
     const file = /^(?:\.|source)$/.test(cmd.name) ? cmd.args[0] : (/(?:--env-file[= ]|\b(?:dotenvx?|env-cmd)\s(?:.*?\s)?-[ef]\s*)(\S+)/.exec(cmd.text) || [])[1];
     if (file && LIVE.test(path.basename(file))) ctx.seen.liveEnv = path.basename(file);
-    if (cmd.cwd && /^(?:mkdir|git)$/.test(cmd.name)) for (const a of operands(cmd.args)) if (!unread(a) && (cmd.name === 'mkdir' || /\b(?:clone|worktree add)\b/.test(cmd.text)) && !fs.existsSync(path.resolve(cmd.cwd, a))) ctx.book.add(`dir:${path.resolve(cmd.cwd, a)}`);
+    if (cmd.cwd && creates(cmd.name, cmd.args)) for (const a of operands(cmd.args)) { const p = path.resolve(cmd.cwd, a); if (!unread(a) && !fs.existsSync(p)) ctx.book.note(id, `dir:${p}`); }
     const rule = Object.hasOwn(RULES, cmd.name) && (!cmd.remote || RULES[cmd.name] === service) ? RULES[cmd.name] : null;
-    const found = wrap((rule && rule(cmd, ctx)) || deploy(cmd) || database(cmd, ctx) || host(cmd));
-    if (found) return found;
+    const reason = (rule && rule(cmd, ctx)) || deploy(cmd) || database(cmd, ctx) || host(cmd);
+    if (reason) found.set(reason.why || reason, reason.key);
   }
-  return null;
+  for (const key of found.values()) if (key) ctx.book.note(id, key);
+  return found.size ? { why: [...found.keys()].join(' ') } : null;
 }
 
 if (require.main === module) {
@@ -420,10 +546,9 @@ if (require.main === module) {
   process.stdin.on('end', () => {
     try {
       const input = JSON.parse(raw);
+      if (process.argv.includes('--ran')) { ledger(input.session_id).settle(String(input.tool_use_id || '').replace(/[^\w-]/g, '')); return; }
       const found = verdict(input);
       if (!found) return;
-      // The call ran, so the user said yes: don't ask about that session again.
-      if (process.argv.includes('--ran')) { if (found.key) ledger(input.session_id).add(found.key); return; }
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: `dami: ${found.why}${TAIL}` } }));
     } catch { /* a hook must never break a session */ }
   });

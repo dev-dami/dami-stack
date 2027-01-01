@@ -10,17 +10,25 @@ const test = require('node:test');
 const GUARD = path.join(__dirname, '..', 'bin', 'ask-guard.js');
 const SAFE = path.join(__dirname, '..', 'bin', 'safe-ops-guard.js');
 // The guard leaves temp folders alone, so the fixture home poses as a real one and TMPDIR points elsewhere.
-const base = fs.mkdtempSync(path.join(os.homedir(), '.dami-ask-test-'));
+const made = (dir) => { try { return fs.mkdtempSync(path.join(dir, '.dami-ask-test-')); } catch { return ''; } };
+const isTemp = (dir) => [os.tmpdir(), '/tmp', '/var/tmp'].some((t) => `${dir}/`.startsWith(`${t}/`));
+const base = process.platform === 'win32' ? '' : [os.homedir(), os.userInfo().homedir, path.join(__dirname, '..')].filter((d) => !isTemp(d)).reduce((got, d) => got || made(d), '');
+if (!base) {
+  test('the ask guard', { skip: 'needs a POSIX shell and a writable folder outside the temp folders' }, () => {});
+  return;
+}
 const home = path.join(base, 'home');
 const bin = path.join(base, 'bin');
 for (const d of [home, bin, path.join(base, 'tmp')]) fs.mkdirSync(d);
-// A tmux that knows two sessions and runs nothing.
-fs.writeFileSync(path.join(bin, 'tmux'), '#!/bin/sh\n[ "$1" = list-sessions ] && printf "theirs\\nmine\\n"\nexit 0\n', { mode: 0o755 });
+// A tmux that lists the sessions in a file and runs nothing.
+const sessions = (...names) => fs.writeFileSync(path.join(base, 'sessions'), names.map((s) => `${s}\n`).join(''));
+sessions('theirs', 'mine');
+fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\n[ "$1" = list-sessions ] && cat "${base}/sessions"\nexit 0\n`, { mode: 0o755 });
 test.after(() => fs.rmSync(base, { recursive: true, force: true }));
 
-const env = { ...process.env, DAMI_ASK: '', HOME: home, TMPDIR: path.join(base, 'tmp'), PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: '/dev/null' };
+const env = { ...process.env, DAMI_ASK: '', DATABASE_URL: '', CLAUDE_PROJECT_DIR: '', HOME: home, TMPDIR: path.join(base, 'tmp'), PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: '/dev/null' };
 const hook = (input, args = [], more = {}) => spawnSync(process.execPath, [GUARD, ...args], { input: JSON.stringify(input), encoding: 'utf8', env: { ...env, ...more } });
-const call = (command, o = {}) => ({ tool_name: 'Bash', tool_input: { command }, cwd: o.cwd || home, session_id: o.session || 's1' });
+const call = (command, o = {}) => ({ tool_name: 'Bash', tool_input: { command }, cwd: o.cwd || home, session_id: o.session || 's1', tool_use_id: o.id || 't1', ...(o.agent ? { agent_id: o.agent } : {}) });
 const reason = (r) => {
   assert.strictEqual(r.status, 0, r.stderr);
   if (!r.stdout) return '';
@@ -29,7 +37,16 @@ const reason = (r) => {
   assert.strictEqual(out.permissionDecision, 'ask');
   return out.permissionDecisionReason;
 };
-const asks = (command, o) => reason(hook(call(command, o)));
+const asks = (command, o = {}) => reason(hook(call(command, o), [], o.env));
+// The call as a whole: the check before it, what it really did, and the report that it ran.
+let calls = 0;
+const runs = (command, effect, o = {}) => {
+  const input = call(command, { ...o, id: `run${calls += 1}` });
+  const why = reason(hook(input));
+  effect();
+  assert.strictEqual(hook({ ...input, hook_event_name: 'PostToolUse' }, ['--ran']).stdout, '');
+  return why;
+};
 const passes = (command, o) => assert.strictEqual(asks(command, o), '', command);
 const git = (cwd, ...args) => {
   const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8', env });
@@ -55,20 +72,34 @@ test('incident 2026-12-08: Ctrl-C into a tmux session this one did not start', (
 });
 
 test('a tmux session this one started, a missing one and a private server pass', () => {
-  passes('tmux new-session -d -s mine "npm run dev"', { session: 'own' });
-  passes('tmux send-keys -t mine:0.1 Enter', { session: 'own' });
-  assert.match(asks('tmux send-keys -t mine Enter', { session: 'other' }), /"mine"/);
+  const own = { session: 'own' };
+  runs('tmux new-session -d -s fresh "npm run dev"', () => sessions('theirs', 'mine', 'fresh'), own);
+  passes('tmux send-keys -t fresh:0.1 Enter', own);
+  assert.match(asks('tmux send-keys -t fresh Enter', { session: 'other' }), /"fresh"/);
+  sessions('theirs', 'mine');
   passes('tmux kill-session -t not-there');
   passes('tmux -L test kill-server');
   passes('tmux capture-pane -p -t theirs; tmux ls');
 });
 
-test('an approved tmux session is not asked about again', () => {
+test('a tmux session is not this one\'s when its creation failed, was skipped or never reported back', () => {
+  const o = { session: 'failed' };
+  runs('tmux new-session -d -s theirs; true', () => {}, o);
+  assert.match(asks('tmux send-keys -t theirs Enter', o), /"theirs"/);
+  runs('false && tmux new-session -d -s later; true', () => {}, o);
+  passes('tmux new-session -d -s later', o);
+  sessions('theirs', 'mine', 'later');
+  assert.match(asks('tmux send-keys -t later Enter', o), /"later"/);
+  sessions('theirs', 'mine');
+});
+
+test('approved tmux sessions are all named, and not asked about again', () => {
   const o = { session: 'approved' };
-  assert.match(asks('tmux send-keys -t theirs Enter', o), /theirs/);
-  assert.match(asks('tmux send-keys -t theirs Enter', o), /theirs/);
-  assert.strictEqual(hook({ ...call('tmux send-keys -t theirs Enter', o), hook_event_name: 'PostToolUse' }, ['--ran']).stdout, '');
-  passes('tmux send-keys -t theirs Enter', o);
+  const both = 'tmux send-keys -t theirs Enter; tmux send-keys -t mine Enter';
+  assert.match(asks(both, o), /"theirs".*"mine"/);
+  assert.match(runs(both, () => {}, o), /"theirs".*"mine"/);
+  passes(both, o);
+  assert.match(asks('tmux send-keys -t mi Enter'), /"mine"/);
 });
 
 test('incident 2026-12-11: migrations and a seed run with the live env loaded', () => {
@@ -78,13 +109,27 @@ test('incident 2026-12-11: migrations and a seed run with the live env loaded', 
   assert.match(asks('psql -c "drop database orders"'), /orders/);
 });
 
-test('test databases, and ones this session made, pass', () => {
+test('the database address is the one the command itself would see', () => {
+  const live = { env: { DATABASE_URL: 'postgres://u:p@h/shop_live' } };
+  assert.match(asks('pnpm db:seed', live), /live/);
+  assert.match(asks('export DATABASE_URL=postgres://h/shop_live; pnpm db:seed; export DATABASE_URL=postgres://h/shop_test'), /live/);
+  assert.match(asks('DATABASE_URL=postgres://h/shop_test pnpm db:migrate; pnpm db:seed', live), /live/);
+  assert.match(asks('DATABASE_URL=postgres://h/shop_live sh -c "pnpm db:seed"'), /live/);
+  passes('DATABASE_URL=postgres://h/shop_test pnpm db:seed', live);
+  passes('export DATABASE_URL=postgres://h/shop_test; pnpm db:seed', live);
+  passes('unset DATABASE_URL; pnpm db:seed', live);
+  passes('DATABASE_URL=$(cat url) pnpm db:seed', live);
+  passes('pnpm test', live);
+});
+
+test('test databases pass, and a database made earlier is still asked about', () => {
   passes('pnpm db:migrate && pnpm db:seed');
   passes('. /srv/app/live.env; curl -s localhost');
   passes('psql -d shop_live -c "select count(*) from users"');
   passes('psql -c "DROP DATABASE IF EXISTS shop_ab12_test WITH (FORCE)"');
-  passes('psql -c "create database shop_w1"', { session: 'db' });
-  passes('psql -c "drop database shop_w1"', { session: 'db' });
+  // The same name on another server is another database, so having made one proves nothing.
+  runs('psql -c "create database shop_w1"', () => {}, { session: 'db' });
+  assert.match(asks('psql -h other -c "drop database shop_w1"', { session: 'db' }), /shop_w1/);
   passes('git commit -m "drop table users on shop_live, vercel rollback, tmux kill-server"');
 });
 
@@ -120,6 +165,44 @@ test('discarding uncommitted work asks; the same command on a clean tree passes'
   passes('git commit -qam x && git reset --hard origin/main', { cwd: dir });
   fs.writeFileSync(path.join(dir, 'new.txt'), 'new\n');
   assert.match(asks('git clean -qfd', { cwd: dir }), /new\.txt/);
+  passes('git add -A && git commit -qm x && git clean -qfd', { cwd: dir });
+});
+
+test('only a save that surely kept everything lets the next command through', () => {
+  const dir = repo();
+  const o = { cwd: dir };
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+  for (const c of ['git commit -qm x && git reset --hard', 'git add b.txt && git commit -qm x && git reset --hard', 'git commit -qam x; git reset --hard', 'git stash pop && git reset --hard', 'git stash && git stash pop && git reset --hard', 'git stash push b.txt && git reset --hard', 'git stash -k && git checkout .', 'git commit --dry-run -a && git reset --hard']) assert.match(asks(c, o), /uncommitted/, c);
+  passes('git add -A && git commit -qm x && git reset --hard origin/main', o);
+  passes('git stash push -m "wip" && git reset --hard', o);
+  git(dir, 'stash');
+  assert.match(asks('git commit -qam x && git stash clear', o), /the only git stash/);
+  const wt = path.join(home, 'code', 'saved-wt');
+  git(dir, 'worktree', 'add', '-q', '-b', 'saved', wt);
+  fs.writeFileSync(path.join(wt, 'new.txt'), 'x');
+  assert.match(asks(`git commit -qam x && git worktree remove --force ${wt}`, o), /new\.txt/);
+  passes(`cd ${wt} && git add -A && git commit -qm x && cd ${dir} && git worktree remove --force ${wt}`, o);
+});
+
+test('an edit to a tracked file counts even under a build folder name', () => {
+  const dir = repo();
+  fs.mkdirSync(path.join(dir, 'build'));
+  fs.writeFileSync(path.join(dir, 'build', 'tool.js'), '1');
+  passes(`rm -rf ${dir}/build; git reset --hard`, { cwd: dir });
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-qm', 'tool');
+  fs.writeFileSync(path.join(dir, 'build', 'tool.js'), '2');
+  assert.match(asks('git reset --hard', { cwd: dir }), /build\/tool\.js/);
+});
+
+test('a cd that fails leaves the shell where it was', () => {
+  const dir = repo();
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'two\n');
+  const o = { cwd: dir };
+  for (const c of ['cd /missing; git reset --hard', 'cd missing && ls\ngit reset --hard', 'cd missing || true; git checkout .']) assert.match(asks(c, o), /uncommitted/, c);
+  passes('cd missing && git reset --hard', o);
+  passes('mkdir -p new; cd new; git init -q; git reset --hard', o);
+  passes(`git clone -q ${dir} copy; cd copy; git reset --hard`, o);
 });
 
 test('a worker resetting its own isolated worktree passes', () => {
@@ -127,9 +210,18 @@ test('a worker resetting its own isolated worktree passes', () => {
   const wt = path.join(dir, '.claude', 'worktrees', 'agent-a1');
   git(dir, 'worktree', 'add', '-q', '-b', 'w', wt);
   fs.writeFileSync(path.join(wt, 'a.txt'), 'two\n');
-  passes('git reset --hard main', { cwd: wt });
+  passes('git reset --hard main', { cwd: wt, agent: 'a1' });
+  passes('git reset --hard main', { cwd: wt, env: { CLAUDE_PROJECT_DIR: wt } });
+  // Another worker's tree is not its own, however it gets there.
+  const other = path.join(dir, '.claude', 'worktrees', 'agent-b2');
+  git(dir, 'worktree', 'add', '-q', '-b', 'w2', other);
+  for (const c of [`git -C ${wt} reset --hard main`, `cd ${wt} && git reset --hard main`]) assert.match(asks(c, { cwd: other, agent: 'b2' }), /uncommitted/, c);
+  assert.match(asks('git reset --hard main', { cwd: wt }), /uncommitted/);
   assert.match(asks(`git worktree remove --force ${wt}`, { cwd: dir }), /uncommitted/);
   git(wt, 'checkout', '-q', '--', '.');
+  fs.writeFileSync(path.join(wt, 'new.txt'), 'x');
+  assert.match(asks(`git worktree remove --force ${wt}`, { cwd: dir }), /new\.txt/);
+  fs.rmSync(path.join(wt, 'new.txt'));
   passes(`git worktree remove --force ${wt}`, { cwd: dir });
 });
 
@@ -144,6 +236,22 @@ test('deleting a repository with work that is nowhere else asks', () => {
   fs.writeFileSync(path.join(dir, 'b.txt'), 'x');
   assert.match(asks(`rm -rf ${dir}`), /uncommitted/);
   assert.match(asks(`rm -rf ${path.dirname(dir)}`), /uncommitted|no remote/);
+  for (const c of [`rm -rf ${dir}/*`, `cd ${dir} && rm -rf * .*`, `rm -rf ${dir}/{*,.*}`]) assert.match(asks(c), /uncommitted/, c);
+  passes(`rm -rf ${dir}/*.tmp ${dir}/dist/*`);
+});
+
+test('find -delete is judged by the files it would delete', () => {
+  const dir = repo();
+  fs.writeFileSync(path.join(dir, 'work.md'), 'x');
+  fs.mkdirSync(path.join(dir, 'notes'));
+  fs.writeFileSync(path.join(dir, 'notes', 'n.txt'), 'x');
+  fs.writeFileSync(path.join(dir, 'old.tmp'), 'x');
+  git(dir, 'add', 'old.tmp');
+  git(dir, 'commit', '-qm', 'tmp');
+  for (const c of ["-name '*' -delete", "-type f -not -path '*/.git/*' -delete", "-name '*.md' -delete", "-name 'n.txt' -delete"]) assert.match(asks(`find ${dir} ${c}`), /uncommitted/, c);
+  passes(`find ${dir} -name '*.tmp' -delete`);
+  passes(`find ${dir} -name '*.none' -delete`);
+  assert.ok(fs.existsSync(path.join(dir, 'work.md')), 'looking deletes nothing');
 });
 
 test('top-level home folders and agent state ask unless this session made them', () => {
@@ -151,9 +259,16 @@ test('top-level home folders and agent state ask unless this session made them',
   assert.match(asks('rm -rf ~/clients'), /clients/);
   assert.match(asks('rm -r $HOME/.claude/projects/-root-x'), /projects/);
   assert.match(asks('rm -rf ~/.ssh'), /\.ssh/);
-  passes('mkdir -p ~/spike && cd ~/spike', { session: 'dirs' });
-  fs.mkdirSync(path.join(home, 'spike'));
-  passes('rm -rf ~/spike', { session: 'dirs' });
+  for (const c of ['rm -rf ~/.ssh/*', 'rm -rf ~/.claude/projects/*', 'rm -rf ~/.claude/*', 'cd ~/.ssh && rm -rf *']) assert.match(asks(c), /nowhere else/, c);
+  const o = { session: 'dirs' };
+  runs('mkdir -p ~/spike && cd ~/spike', () => fs.mkdirSync(path.join(home, 'spike')), o);
+  passes('rm -rf ~/spike', o);
+  // One that was there already, or that never got made, is not this session's.
+  runs('mkdir -p ~/clients; true', () => {}, o);
+  assert.match(asks('rm -rf ~/clients', o), /clients/);
+  runs('false && mkdir ~/late; true', () => {}, o);
+  fs.mkdirSync(path.join(home, 'late'));
+  assert.match(asks('rm -rf ~/late', o), /late/);
   passes('rm -rf ~/.cache/pip ~/clients/dist');
   passes(`rm -rf ${path.join(base, 'tmp')}/x /tmp/whatever`);
 });
@@ -164,7 +279,25 @@ test('rewriting or deleting the default branch asks', () => {
     assert.notStrictEqual(asks(c, { cwd: dir }), '', c);
   }
   git(dir, 'checkout', '-q', '-b', 'agent/x');
-  for (const c of ['git push -f', 'git push --force-with-lease origin agent/x', 'git push origin --delete agent/old', 'git push -u origin agent/x', 'git push origin main', 'gh pr merge 3 --merge']) passes(c, { cwd: dir });
+  for (const c of ['git push -f', 'git push --force-with-lease origin agent/x', 'git push origin --delete agent/old', 'git push -u origin agent/x', 'git push origin main', 'gh pr merge 3 --merge', 'git push -f origin HEAD', 'git push -f -o ci.skip origin @']) passes(c, { cwd: dir });
+});
+
+test('the default branch is found by what the remote says, and HEAD by what is checked out', () => {
+  const dir = repo();
+  for (const c of ['git push -f origin HEAD', 'git push -f origin @', 'git push origin +HEAD', 'git push -f origin', 'git push -f --all']) assert.match(asks(c, { cwd: dir }), /history of (?:main|every)/, c);
+  passes('git checkout -q -b agent/new && git push -f -u origin HEAD', { cwd: dir });
+  assert.match(asks('git checkout -q -b agent/new; git push -f -u origin HEAD', { cwd: dir }), /main/);
+  assert.match(asks('git push -f origin trunk', { cwd: dir }), /may be its default/);
+  for (const c of ['git push -f origin ${b#*:}', 'git push -f origin "HEAD:$B"', 'cd $X && git push -f']) assert.match(asks(c, { cwd: dir }), /can't be read/, c);
+  passes('git push -f origin "$B:agent/x"', { cwd: dir });
+  passes('git push -f', { cwd: path.join(home, 'gone') });
+  const remote = path.join(base, 'trunk.git');
+  git(base, 'init', '-q', '--bare', '-b', 'trunk', remote);
+  git(dir, 'remote', 'add', 'origin', remote);
+  git(dir, 'push', '-q', 'origin', 'main:trunk', 'main:side');
+  git(dir, 'remote', 'set-head', 'origin', 'trunk');
+  for (const c of ['git push -f origin trunk', 'git push origin --delete trunk', 'git push -f origin side:trunk']) assert.match(asks(c, { cwd: dir }), /trunk on the remote\./, c);
+  passes('git push -f origin side; git push origin --delete side', { cwd: dir });
 });
 
 test('services, firewall, network and host files ask', () => {
@@ -181,11 +314,11 @@ test('other ways to do the same thing are seen', () => {
   passes(`find ${dir} -name '*.tmp' -delete; docker compose down; ssh vps "systemctl status nginx"`);
 });
 
-test('a service this session started may be stopped, and a restart asks only for a network link', () => {
-  const o = { session: 'svc' };
-  passes('systemctl start demo-app', o);
-  passes('systemctl stop demo-app.service', o);
-  passes('systemctl restart nginx');
+test('stopping a service asks whoever started it, and a restart only for a network link', () => {
+  // A unit has the same name in another scope or on another host, so a start proves nothing.
+  runs('systemctl start demo-app', () => {}, { session: 'svc' });
+  for (const c of ['systemctl stop demo-app.service', 'systemctl --user stop demo-app', 'ssh vps "systemctl stop demo-app"']) assert.match(asks(c, { session: 'svc' }), /"demo-app"/, c);
+  passes('systemctl enable --now demo-app; systemctl restart nginx');
   assert.match(asks('systemctl restart tailscaled'), /connected through/);
 });
 
@@ -197,9 +330,8 @@ test('words that only look like paths or names pass', () => {
 
 test('a for loop over plain words is judged for each word', () => {
   const o = { session: 'loop' };
-  passes('for d in one two; do psql -c "create database $d"; done', o);
-  passes('for d in one two; do psql -c "drop database if exists $d with (force)"; done', o);
-  assert.match(asks('for d in one three; do psql -c "drop database if exists $d"; done', o), /"three"/);
+  passes('for d in a_test b_test; do psql -c "drop database if exists $d with (force)"; done', o);
+  assert.match(asks('for d in a_test three; do psql -c "drop database if exists $d"; done', o), /"three"/);
   assert.match(asks('for d in $(ls); do psql -c "drop database $d"; done', o), /can't be read/);
   assert.match(asks('for s in gone theirs; do tmux kill-session -t "$s"; done', o), /"theirs"/);
 });
